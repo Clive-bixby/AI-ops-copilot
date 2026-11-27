@@ -29,6 +29,9 @@ WORKDIR /app
 
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server.mjs ./server.mjs
+# server.mjs imports the shared policy from here; the container and the static
+# host must emit the same CSP.
+COPY --from=build /app/scripts/csp.mjs ./scripts/csp.mjs
 
 # The node image ships an unprivileged `node` user; serving static files does
 # not need root.

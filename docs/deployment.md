@@ -9,7 +9,9 @@ It states limits and costs explicitly, because a deployment you cannot reason
 about is not production-ready, it is just running.
 
 Free-tier figures were checked against each provider's own pricing and docs on
-**2026-11-23**. They change; re-check before you rely on them.
+**2026-11-23**, and re-checked on **2026-11-27** during the Phase 7 audit
+(`docs/phase-7-audit.md`). The Redis and Fly.io rows below were corrected then.
+They change; re-check before you rely on them.
 
 ---
 
@@ -19,7 +21,8 @@ Everything else is configuration. These three are structural:
 
 1. **Embeddings needed a local Ollama server.** Ollama runs a model on the host
    CPU and cannot be installed on a free container platform. Solved by
-   `EMBEDDING_PROVIDER` (`ollama` | `openai-compatible` | `fixture`) — see §5.
+   `EMBEDDING_PROVIDER` (`gemini` | `openai-compatible` | `ollama` | `fixture`) —
+   see §5.
 2. **The API and the worker shared a filesystem.** The API writes the uploaded
    file; the worker parses it. Split across two platform services, the worker
    gets a path that does not exist. Solved by running both processes in **one**
@@ -39,7 +42,7 @@ Everything else is configuration. These three are structural:
                  └──────────┬───────────────────┘
                             │ HTTPS + CORS (API origin)
                  ┌──────────▼───────────────────┐
-                 │ one application container     │  Render free / Fly free
+                 │ one application container     │  Render free (Fly needs a card)
                  │  ├─ node src/index.ts  :3000  │
                  │  └─ node src/workers/…        │
                  └───────┬──────────────┬────────┘
@@ -47,12 +50,12 @@ Everything else is configuration. These three are structural:
               ┌──────────▼───┐   ┌──────▼────────┐
               │ Postgres      │   │ Redis         │
               │ + pgvector    │   │ (BullMQ)      │
-              │ Neon free     │   │ Upstash free  │
+              │ Neon free     │   │ Redis Cloud   │
               └───────────────┘   └───────────────┘
                          │
               ┌──────────▼───────────────┐
               │ embeddings (see §5)       │
-              │ fixture | hosted API      │
+              │ Gemini free tier          │
               └──────────────────────────┘
 ```
 
@@ -73,9 +76,10 @@ Two alternatives, each with a real trade-off:
 | Postgres + pgvector | **Neon** | 1 GB storage/project, 100 CU-hours/project/month, autoscale to ~2 CU (≈8 GB RAM), ~112 connections on the smallest compute, 6-hour restore window | Compute sleeps after 5 minutes idle and wakes on the next query (fast); 100 CU-hours is roughly **less than 24/7** at the minimum compute unit, so an always-busy instance will suspend for the rest of the month |
 | Postgres + pgvector | Supabase | 500 MB/project, 2 projects | Pauses after ~a week idle and needs a manual restore; no backups on free |
 | Postgres | Render | 1 GB | The free instance is **deleted after ~30 days**. Do not use it. |
-| Redis | **Upstash** | 250 MB, 10 GB bandwidth/month, 10k commands/s | Plenty for a BullMQ queue; it is a network hop, so ingestion is slightly slower than local Redis |
+| Redis | **Redis Cloud Essentials** | 30 MB, 100 ops/sec, 30 concurrent connections, no persistence | **Selected.** Billed per operation *rate*, not per command, so an idle BullMQ worker cannot exhaust the allowance. Small, but the queue is only transport: the job ledger lives in Postgres |
+| Redis | Upstash | 250 MB, 10 GB bandwidth/month, **500K commands/month** | **Not enough on a command budget.** A BullMQ worker alone issues ~1.1M commands/month if it never sleeps, and this app's worker also writes a heartbeat every 15s (86,400 commands/month). Upstash's own docs steer BullMQ users to a paid Fixed plan |
 | Container host | **Render (free web service)** | 512 MB RAM, 0.1 CPU | Spins down after 15 minutes with no inbound traffic; ~1 minute cold start; **ephemeral filesystem** |
-| Container host | Fly.io "Free" | $5 of usage/month, up to 3 Machines, card required | A credit, not a tier. Cheapest always-on 256 MB machine is ≈ $2.19 per 30 days, so the credit covers roughly two |
+| Container host | Fly.io "Free" | $5 of usage/month, up to 3 Machines, **a card is required** | Not a card-free fallback: creating the account needs a payment method (a $1, 7-day trial is available without one). It is a credit, not a tier, and the cheapest always-on 256 MB machine is ≈ $2.19 per 30 days, so the credit covers roughly two |
 | Static web | Cloudflare Pages / Netlify | Generous free static hosting | None worth mentioning here |
 | Container host | Railway | $1 of usage/month or a one-time trial grant | Not a usable free tier |
 
@@ -98,15 +102,17 @@ the values that matter:
 
 | Variable | Required | Production value | Why |
 |---|---|---|---|
-| `DATABASE_URL` | yes | Neon pooled connection string | Must include `?sslmode=require` for a remote host |
+| `DATABASE_URL` | yes | Neon **pooled** connection string | Must include `?sslmode=require` for a remote host |
+| `MIGRATION_DATABASE_URL` | when `DATABASE_URL` is pooled | the provider's **direct** (unpooled) string | Migrations take a session-level advisory lock, which a transaction-mode pooler cannot hold. See §7 |
 | `DATABASE_SSL` | no | leave unset | TLS is inferred: loopback off, remote on |
 | `DATABASE_SSL_CA` | recommended on a remote database | path to the provider's `ca.pem` | Without it TLS is encrypted but **unverified**: an attacker between the API and Postgres can present any certificate. Setting it turns verification on (`rejectUnauthorized: true`), and the API logs `db.tls_without_ca` once at startup while it is missing. `DATABASE_SSL=false` still wins |
-| `REDIS_URL` | yes | Upstash Redis URL (TLS: `rediss://`) | Ingestion queue; the API degrades without it |
+| `REDIS_URL` | yes | the provider's TLS URL (`rediss://`), token included | Ingestion queue; the API degrades without it |
 | `JWT_SECRET` | yes | `openssl rand -hex 32` | The compose default is a placeholder |
 | `JWT_EXPIRES_IN` | no | `1d` | The token cannot be revoked, so keep it short |
 | `CORS_ORIGINS` | yes | the exact web origin, e.g. `https://opspilot.pages.dev` | Empty means **no** cross-origin browser access in production |
 | `TRUST_PROXY` | yes (behind a router) | `1` | Without it the rate limiters key every client on the proxy's IP |
-| `EMBEDDING_PROVIDER` | yes | `fixture`, `openai-compatible` or `ollama` | See §5 |
+| `EMBEDDING_PROVIDER` | yes | `gemini` | The free-tier key already used for generation; see §5 |
+| `EMBEDDING_MODEL` | no | `gemini-embedding-001` | The provider's default, pinned: changing it re-indexes the corpus, because vectors from two models are not comparable |
 | `GEMINI_API_KEY` | for analysis | your own key | `/ai/ask`, investigation analysis and follow-ups |
 | `LLM_MODEL` | no | `gemini-3.5-flash-lite` | The measured default (`docs/phase-5.5-decision.md`); `GEMINI_MODEL` is the older alias |
 | `ENABLE_DEV_ENDPOINTS` | no | `false` | `/ai/test-*` stay dark |
@@ -125,18 +131,20 @@ load but blocks every API call. `docker-compose.yml` passes it to both stages.
 | Path | Leaves the deployment | Terms to accept |
 |---|---|---|
 | Generation (`/ai/ask`, analysis, follow-ups) | the question and up to 12 evidence excerpts (≤ 1 200 chars each) | **The Gemini free tier is an "Unpaid Service"**: Google may use inputs and outputs to improve its products, and reviewers may read them. The paid tier does not. |
-| Embeddings, `fixture` (**public demo default**) | nothing | the vectors are recorded in the repository |
+| Embeddings, `gemini` (**public demo default**) | every chunk at ingest, and every search query | the same Unpaid Service terms as generation: Google may use inputs and the resulting text to improve its products |
 | Embeddings, `ollama` or a self-hosted `openai-compatible` | nothing off the machine | your own |
 | Embeddings, hosted `openai-compatible` | every chunk, at ingest and at search | that provider's terms — verify before ingesting anything private |
 | Logs and metrics | no prompt or response text | `aiMetrics` records counts, lengths, model and timing |
 
-Publish one sentence wherever the demo is announced: *"This demo sends questions and evidence excerpts to Google's
-Gemini API on the free tier, which may use them to improve its products — do not paste real credentials or
-customer data."*
+Publish one sentence wherever the demo is announced: *"This demo sends questions, uploaded document text and
+evidence excerpts to Google's Gemini API on the free tier, which may use them to improve its products — do not
+paste real credentials or customer data."*
 
-The $0 demo therefore runs `EMBEDDING_PROVIDER=fixture`: the seeded corpus is searchable and an upload is never
-embedded by anyone. Ingesting a new document needs `ollama` or a hosted embedder. Leaving `GEMINI_API_KEY` unset
-keeps search working and makes generation fail with a provider error instead of inventing an answer.
+The $0 demo therefore runs `EMBEDDING_PROVIDER=gemini` on that same key: the seeded corpus, an uploaded
+document and a visitor's own question all embed for real, which is the only way the demo can answer something it
+was not seeded with. `fixture` stays in the codebase for CI, where recorded vectors keep a run deterministic; it
+is not the demo setting. A self-hosted `ollama` or `openai-compatible` endpoint keeps everything on your machine
+if the free tier's terms are unacceptable — the cost is the machine.
 
 ---
 
@@ -147,53 +155,38 @@ one is running.
 
 | Mode | What it needs | Use it when |
 |---|---|---|
-| `fixture` | the recorded vectors in `apps/api/src/evaluation/embeddingFixtures.json` | **A $0 demo of the seeded corpus.** Vectors a real model produced, no service called — but only text in the fixture can be embedded (see below) |
-| `openai-compatible` | `EMBEDDING_BASE_URL`, usually `EMBEDDING_API_KEY`, a 768-dimension model | You want real ingestion of arbitrary documents and can accept a third-party free tier |
+| `gemini` | `GEMINI_API_KEY`, model `gemini-embedding-001` (768 dimensions via `outputDimensionality`) | **The $0 deployment.** Real vectors, so the seeded corpus, an upload and a visitor's own question all work |
+| `openai-compatible` | `EMBEDDING_BASE_URL`, usually `EMBEDDING_API_KEY`, a 768-dimension model | Another provider, or a self-hosted endpoint you control |
 | `ollama` | a reachable Ollama with `nomic-embed-text` | Local development, or a machine you control |
+| `fixture` | the recorded vectors in `apps/api/src/evaluation/embeddingFixtures.json` | **CI and offline tests only.** No service is called, and it cannot embed anything unrecorded |
 
 Two rules that are not negotiable:
 
 - **The width is 768.** `source_chunks.embedding` is `VECTOR(768)`. A model that
-  cannot produce 768 dimensions needs a migration first.
-- **Fixture mode only knows recorded text.** It never invents a vector, so it
-  fails with an explicit error for anything unrecorded. That applies to **free-text
-  search queries too**: the fixture holds the seeded demo chunks, six recorded demo
-  questions and the investigation-evaluation texts CI replays, so a demo visitor
-  who types their own query gets a 503 explaining the limit. That is the honest
-  version of a $0 demo — the seeded corpus and its recorded questions work with
-  real vectors, nothing else does. The six questions are:
-
-  ```
-  How do we recover from PostgreSQL connection pool exhaustion?
-  Why are large uploads failing with 413?
-  What is the rollback procedure for a failed deployment?
-  Why did checkout start failing after release 1.42.0?
-  How do I restore the production database from a backup?
-  What causes Redis key evictions?
-  ```
-
-  Re-record them after changing the demo corpus: `cd apps/api && npm run
-  embed:demo-fixtures` (add `-- --dry-run` to see what it would add). It reads the
-  seeded demo organization's chunks, embeds them plus the six questions with a
-  real embedder, and keeps every existing key, including CI's. Run it against a
-  seeded database; it refuses to run with `EMBEDDING_PROVIDER=fixture` and refuses
-  a provider whose model does not match the file's.
-- If a demo must accept arbitrary documents *and* arbitrary questions, it needs a
-  real embedding API (`openai-compatible`) or a machine that runs Ollama. There is
-  no third option that stays free and correct.
+  cannot produce 768 dimensions needs a migration first — and switching models
+  re-indexes the corpus, because vectors from two models are not comparable.
+- **Fixture mode only knows recorded text.** It never invents a vector, so a
+  search query or an upload outside `embeddingFixtures.json` fails with an
+  explicit error. That is why it is the CI setting and not the demo one. After
+  the corpus or the model changes, re-record it with `cd apps/api && npm run
+  embed:demo-fixtures` (`-- --dry-run` to preview); it reads the seeded demo
+  organization and keeps every existing key, including CI's.
 
 ### Demo deployment (recommended for a portfolio link)
 
 ```bash
-EMBEDDING_PROVIDER=fixture
+EMBEDDING_PROVIDER=gemini
+EMBEDDING_MODEL=gemini-embedding-001   # the provider's default, pinned
+GEMINI_API_KEY=…
 ```
 
-`GET /ai/health` reports `{provider: "fixture", model, dimensions: 768, message:
-"N recorded vectors…"}`, so a visitor can see what is and is not real.
+`GET /ai/health` probes both providers and reports the model, the width and the
+failure if either is misconfigured, so the state is visible without a request of
+your own.
 
-What such a deployment can demonstrate: the seeded corpus, its citations, and
-the recorded demo questions. What it cannot: a question a visitor types himself.
-Price that in before promising a live demo — §8 has the seeding steps.
+What such a deployment demonstrates: the seeded corpus, uploads, citations and a
+question someone types. What it costs: the free tier's quota, shared by every
+visitor (§10), and the terms in §4.1.
 
 ---
 
@@ -204,7 +197,8 @@ Price that in before promising a live demo — §8 has the seeding steps.
 ```bash
 JWT_SECRET=$(openssl rand -hex 32) \
 APP_PORT=3100 WEB_PORT=4273 \
-EMBEDDING_PROVIDER=fixture \
+EMBEDDING_PROVIDER=gemini \
+GEMINI_API_KEY='…' \
 docker compose -f docker-compose.single.yml up --build
 ```
 
@@ -230,15 +224,26 @@ docker run -p 3000:3000 \
   -e JWT_SECRET="$(openssl rand -hex 32)" \
   -e CORS_ORIGINS='https://your-web-origin' \
   -e TRUST_PROXY=1 \
-  -e EMBEDDING_PROVIDER=fixture \
+  -e EMBEDDING_PROVIDER=gemini \
+  -e GEMINI_API_KEY='…' \
   -e DB_POOL_MAX=5 \
   -e INGESTION_CONCURRENCY=1 \
   opspilot-api node run-all.mjs
 ```
 
-On Render, use that as the start command and `/ready` as the health check path.
+That is what the image already does: its `CMD` runs the migrations and only then
+starts `run-all.mjs`, so deploying the image is the whole start command. No
+custom command is needed, and `render.yaml` in this repository is the
+reproducible Render configuration (the blueprint sets no start command and no
+dashboard-only setting).
+
+Point the platform's health check at **`/health`**, not `/ready`. `/health` does
+no I/O; `/ready` queries Postgres, and a database that scaled to zero can take
+longer than a 5-second probe window to answer — failing a deploy that is
+actually fine. Keep `/ready` for monitoring and for humans.
+
 On Fly, `fly launch` with the same image, `[http_service] internal_port = 3000`,
-and the health check on `/ready`.
+and the same `/health` probe. (Fly needs a card; see §3.)
 
 ### The web build
 
@@ -270,10 +275,31 @@ DATABASE_URL='postgres://…' npm run db:migrate
 Where to run it:
 
 - **Compose:** automatic (`migrate` service; `app` waits for it to exit 0).
+- **The API image:** automatic. `CMD` is
+  `node --import tsx src/scripts/migrate.ts && exec node run-all.mjs`, so a
+  deploy migrates first and a failed migration exits non-zero instead of
+  starting the API against an old schema. This is what a platform with no
+  pre-deploy hook runs.
 - **Fly:** `release_command = "node --import tsx src/scripts/migrate.ts"` in
   `fly.toml`, or `fly ssh console -C "npm run db:migrate"`.
-- **Render/managed hosts:** their shell (`npm run db:migrate`) before or right
-  after the first deploy. Nothing else will do it for you.
+- **By hand, against the deployment:** `DATABASE_URL=… npm run db:migrate`.
+
+### The migration connection must not be pooled
+
+`pg_advisory_lock` is a **session-level** lock: Postgres releases it when the
+session ends, and another session cannot see it. A transaction-mode pooler hands
+a backend to whichever transaction needs one next, so the lock can be taken on
+one backend and the unlock issued on another — the lock leaks, and two deploys
+racing are no longer serialised. Neon's pooled endpoint (`…-pooler…`) is
+PgBouncer in transaction mode, and Neon's own docs list session-level advisory
+locks as unsupported there and schema migrations as a direct-connection use case.
+
+So the application uses the pooled `DATABASE_URL` and migrations use
+`MIGRATION_DATABASE_URL` when it is set. On Neon that is the same string without
+the `-pooler` suffix. `migrate.ts` **refuses to run against a pooled host**
+rather than run with a lock it cannot guarantee, and it logs `migrate.target`
+(host, database, which variable, TLS state — never the credentials) before the
+first statement, so the database being changed is on the record.
 
 A fresh database needs nothing else: `0001` creates the extensions
 (`uuid-ossp`, `vector`). On a managed Postgres, the `vector` extension must be
@@ -298,10 +324,10 @@ a check in that summary fails, so CI treats an empty demo as a failure:
 API_URL=https://your-api node scripts/seed-demo.mjs
 ```
 
-It needs the worker running and an embedding provider that can embed new text
-(`ollama` or `openai-compatible`); `fixture` replays recorded vectors only. The
-curl steps below are the same sequence by hand, kept because they show exactly
-where those two mistakes bite, and because a deploy box may not have the repo.
+It needs the worker running and an embedding provider that can embed new text —
+in this deployment, `gemini`. The curl steps below are the same sequence by
+hand, kept because they show exactly where those two mistakes bite, and because
+a deploy box may not have the repo.
 
 ```bash
 API=https://your-api
@@ -329,26 +355,17 @@ curl -s "$API/logs/ingest" \
   -d '[{"level":"error","message":"Payment gateway timeout","timestamp":"2026-11-20T09:12:00Z"}]'
 ```
 
-Under `fixture` mode both are refused, but not at the same point. A search fails
-inline with a 503 that says the text was not recorded. An upload is accepted
-(202) and only fails once the worker picks up the job — check
-`GET /documents`, where the document shows `processingStatus: failed` and the
-reason. Until the last retry, the uploaded original is kept so a retry can
+An upload whose chunks cannot be embedded is accepted (202) and only fails once
+the worker picks up the job — a missing key or a spent quota surfaces there.
+Check `GET /documents`, where the document shows `processingStatus: failed` and
+the reason. Until the last retry, the uploaded original is kept so a retry can
 re-read it; it is deleted when parsing succeeds or the attempts run out, so a
 document that failed for good must be uploaded again, not reprocessed.
 
-Seed in one of the two ways that work:
-
-1. **Seed locally, then move the database.** Run the stack on a machine with
-   Ollama, ingest the corpus you want, then `pg_dump` into Neon and switch the
-deployment to `fixture`. The stored vectors are already real, so the corpus is
-   searchable and citable with no embedding service in production.
-2. **Seed against a real provider.** Set `openai-compatible` (or point
-   `EMBEDDING_BASE_URL` at a self-hosted server), ingest, and leave it configured.
-
-Neither fixes free-text questions from visitors — a query is embedded at search
-time, and fixture mode can only replay recorded ones. If the demo must answer a
-visitor's own question, the deployment needs a live provider.
+Seeding needs the worker running and an embedder that accepts new text — in this
+deployment, the same Gemini key as generation. Copying a corpus embedded
+elsewhere does not carry over: a query is embedded at search time, so it must be
+embedded by the model that produced the stored vectors.
 
 ---
 
@@ -414,10 +431,12 @@ State these on the product itself rather than discovering them in a demo:
   control**. Export what matters if the data matters.
 - **No log search.** One log stream, JSON lines, and `x-request-id` to correlate a
   user-reported error with the line that caused it.
-- **Fixture embeddings are not a model.** A $0 deployment replays recorded
-  vectors: seeded content is genuinely searchable, arbitrary content and
-  free-text questions are refused with an explanation. Calling that a working
-  RAG demo in front of a user is a claim it cannot carry.
+- **A shared, daily AI quota.** The Gemini free tier is counted per project, not
+  per visitor: roughly 500 generation requests a day on `gemini-3.5-flash-lite`,
+  with embeddings on a separate allowance. The only limits in the code are
+  per-IP rate limiters, so a burst of visitors — or one visitor on several
+  networks — can spend the day's quota and leave everyone after them with a
+  provider error. That is a demo-wide outage until the quota resets.
 - **Shared CPU.** Analysis and ingestion are slow; `INGESTION_CONCURRENCY=1` is
   the honest setting.
 
@@ -428,11 +447,12 @@ State these on the product itself rather than discovering them in a demo:
 | Symptom | Cause | Fix |
 |---|---|---|
 | `/ready` 503 | Database unreachable, wrong TLS mode, or pool exhausted | Set `DATABASE_SSL` / `?sslmode=require`; lower `DB_POOL_MAX`; check Neon is not suspended |
-| `/ready` 200 but `checks.redis.down` | Redis unreachable | Ingestion stops, the rest works. Check the Upstash URL is `rediss://` |
-| `/ai/health` 503, "EMBEDDING_BASE_URL is required" | `EMBEDDING_PROVIDER=openai-compatible` without a URL | Set `EMBEDDING_BASE_URL`, or switch to `fixture` |
+| `/ready` 200 but `checks.redis.down` | Redis unreachable | Ingestion stops, the rest works. Check `REDIS_URL` is the provider's `rediss://` URL |
+| `Refusing to migrate over the pooled connection` | Migrations were pointed at a transaction-mode pooler | Set `MIGRATION_DATABASE_URL` to the direct string (§7) |
+| `/ai/health` 503, "EMBEDDING_BASE_URL is required" | `EMBEDDING_PROVIDER=openai-compatible` without a URL | Set `EMBEDDING_BASE_URL`, or switch to `gemini` |
 | `/ai/health` 503, `generation.error` says "was shut down by Google" | `LLM_MODEL` / `GEMINI_MODEL` names a retired model, so every analysis would 404 | Set a current model; `docs/phase-5.5-decision.md` names the one measured here |
 | `/ai/health` 503, `generation.model` is `unconfigured` | Unknown `LLM_PROVIDER`, or `openai-compatible` with no `LLM_MODEL` | Fix `LLM_PROVIDER`; set `LLM_MODEL` |
-| "has not been recorded" on upload or search | Fixture mode, and the text was never recorded | Expected. Use a real provider to accept new documents or a visitor's own question; see §5 and §8 |
+| "has not been recorded" on upload or search | `EMBEDDING_PROVIDER=fixture` is set and the text was never recorded | Fixture is the CI setting. Set `gemini` (or another live provider); see §5 |
 | Browser blocks every request (CORS) | `CORS_ORIGINS` does not contain the exact origin | Set it to the scheme+host with no trailing slash, then redeploy |
 | Everyone gets 429 at once | `TRUST_PROXY` unset behind a platform router | Set `TRUST_PROXY=1` |
 | Uploads fail right after a quiet period | Container was asleep and the scratch file was lost | Retry the upload; see §10 |
@@ -442,8 +462,8 @@ State these on the product itself rather than discovering them in a demo:
 | `/ingestion/health` reports `queue.available: false` | Redis unreachable, so ingestion is stopped while the rest of the API works | Check `REDIS_URL`; recovered jobs stay queued until Redis returns |
 | Reprocess answers 409 `source_file_unavailable` | The upload was deleted before any text was extracted; there is nothing to re-index | Upload the file again. See §14 |
 | Upload accepted but the document never leaves `pending` | No worker: nothing consumes the queue | `/ingestion/health` shows `worker.status: missing`; restart the container |
-| 502 from the platform, `/health` fine | Health check path still `/health` while dependencies are down | Point the platform's check at `/ready` |
-| Analysis fails with a provider error | `GEMINI_API_KEY` missing or out of quota | Set the key; a free-tier quota resets daily |
+| Deploy fails its health check while the log shows `server.started` | The platform is probing `/ready` and the database is still waking | Probe `/health` (liveness); keep `/ready` for monitoring |
+| Analysis, search or ingestion fails with a provider error | `GEMINI_API_KEY` missing or out of quota (generation and embeddings are separate quotas) | Set the key; a free-tier quota resets daily |
 
 ---
 
@@ -460,7 +480,7 @@ State these on the product itself rather than discovering them in a demo:
   list. Without it every client shares the proxy's IP, so one rate-limit bucket
   covers everyone. `TRUST_PROXY=true` is refused on purpose: it would trust a
   client-supplied `X-Forwarded-For` and let anyone skip the limiter.
-- `REDIS_URL` must be `rediss://` with the provider's token (Upstash embeds it in the URL), and its port must not be published. `docker-compose.yml` binds it to `127.0.0.1` for exactly this reason: an unauthenticated Redis reachable from a network is a queue anyone can drain or write to, and this one carries ingestion jobs.
+- `REDIS_URL` must be `rediss://` with the provider's token (the URL embeds it), and its port must not be published. `docker-compose.yml` binds it to `127.0.0.1` for exactly this reason: an unauthenticated Redis reachable from a network is a queue anyone can drain or write to, and this one carries ingestion jobs.
 - `ENABLE_DEV_ENDPOINTS=false`. The `/ai/test-*` routes stay dark.
 - `HEALTH_DETAIL=false` unless you are debugging: the detail can name internal
   hosts and ports.

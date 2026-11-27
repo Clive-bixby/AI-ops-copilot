@@ -1,0 +1,76 @@
+# Render blueprint for the OpsPilot API + ingestion worker.
+#
+# One Docker web service runs both processes (`apps/api/run-all.mjs`), because
+# the API writes the upload that the worker parses and a free plan gives no
+# shared disk between services.
+#
+# The image's CMD migrates the database and only then starts the supervisor, so
+# a failed migration fails the deploy. Render's pre-deploy command is a paid
+# feature, which is why this lives in the image.
+#
+# Secrets are marked `sync: false`: Render prompts for them when the blueprint
+# is created and never reads them from this file. Nothing here is a credential.
+#
+# Free plan facts that shape this file:
+#   - 512 MB / 0.1 CPU, so one ingestion at a time and a small pool.
+#   - sleeps after 15 minutes idle; the health check must be liveness only
+#     (`/health`), never `/ready`, or a waking database fails the deploy.
+#   - no persistent disk: uploads are a transient hand-off, deleted after the
+#     text is extracted. Durable state is Postgres.
+
+services:
+  - type: web
+    name: opspilot-api
+    runtime: docker
+    plan: free
+    dockerContext: ./apps/api
+    dockerfilePath: ./apps/api/Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Generation and embeddings both use the same card-free Gemini project.
+      # Embeddings must be live, not `fixture`: a visitor's own question is
+      # embedded at search time, and fixture mode can only replay recorded text.
+      - key: EMBEDDING_PROVIDER
+        value: gemini
+      - key: EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DB_POOL_MAX
+        value: "5"
+      - key: INGESTION_CONCURRENCY
+        value: "1"
+      - key: JWT_EXPIRES_IN
+        value: 1d
+      - key: ENABLE_DEV_ENDPOINTS
+        value: "false"
+      - key: HEALTH_DETAIL
+        value: "false"
+      # Pooled connection string: the API's normal path, many short-lived
+      # connections (the pool serves requests, the worker serves jobs).
+      - key: DATABASE_URL
+        sync: false
+      # Direct connection string: migrations take a session-level advisory lock,
+      # which a transaction-mode pooler cannot hold. `migrate.ts` refuses to run
+      # against a pooled host, so this must be the unpooled string (on Neon, the
+      # same URL without the `-pooler` suffix).
+      - key: MIGRATION_DATABASE_URL
+        sync: false
+      # DATABASE_SSL_CA is deliberately absent until the CA bundle ships inside
+      # the image: a path to a file that does not exist makes the process exit,
+      # so declaring it now would only invite that failure. Until then a remote
+      # connection is TLS but unverified, and the API logs `db.tls_without_ca`.
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      # The exact Cloudflare Pages origin, scheme + host, no trailing slash.
+      - key: CORS_ORIGINS
+        sync: false

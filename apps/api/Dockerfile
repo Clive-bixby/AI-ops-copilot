@@ -43,9 +43,14 @@ EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-# The Node process is PID 1 on purpose. `npm start` would make npm the signal
-# target: SIGTERM killed npm, and the server's shutdown handler -- the one that
-# drains in-flight requests and closes the pool -- never ran. The image then
-# exited 1 on every deploy instead of stopping cleanly. `npm start` remains the
-# local command; the container invokes the entry point directly.
-CMD ["node", "--import", "tsx", "src/index.ts"]
+# Migrations run first and must succeed, then `exec` replaces the shell with the
+# supervisor so `run-all.mjs` is PID 1 and receives SIGTERM directly. A failed
+# migration never reaches the `exec`: the container exits with the migration's
+# status, so the platform fails the deploy instead of serving an unmigrated
+# schema (compose does the same with a gated `migrate` service).
+#
+# Node is PID 1 on purpose. `npm start` would make npm the signal target: SIGTERM
+# killed npm, and the server's shutdown handler -- the one that drains in-flight
+# requests and closes the pool -- never ran. The image then exited 1 on every
+# deploy instead of stopping cleanly. `npm start` remains the local command.
+CMD ["sh", "-c", "node --import tsx src/scripts/migrate.ts && exec node run-all.mjs"]

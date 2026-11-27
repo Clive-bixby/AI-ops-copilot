@@ -1,11 +1,15 @@
 import "../config/env.js";
 
+import { envInt } from "../config/env.js";
+
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { pool } from "../core/db.js";
+import { Pool, type PoolClient } from "pg";
+
+import { resolveMigrationTarget } from "./migrationTarget.js";
 
 // Resolved from this file so the script works from any working directory and
 // inside the container, where the app lives at /app.
@@ -63,7 +67,13 @@ function readMigrations(): { filename: string; sql: string }[] {
  *
  * Exported so integration tests migrate the test database through exactly the
  * same code path as a deployment; a test-only migration runner would be able to
- * drift from the real one. The pool is left open because the caller owns it.
+ * drift from the real one.
+ *
+ * The connection is built here rather than borrowed from the application pool:
+ * migrations must run on a direct (unpooled) session, because the advisory lock
+ * they take is session-level. `migrationTarget.ts` explains why and refuses a
+ * pooled host instead of silently losing the lock. The pool is opened and closed
+ * per call, so the caller has nothing to own.
  */
 export async function runMigrations(
   options: { baseline?: boolean; quiet?: boolean } = {}
@@ -71,10 +81,35 @@ export async function runMigrations(
   const baseline = options.baseline === true;
   const log = options.quiet === true ? () => undefined : console.log;
   const migrations = readMigrations();
-  const client = await pool.connect();
+  const target = resolveMigrationTarget();
+  const migrationPool = new Pool({
+    connectionString: target.url,
+    ssl: target.ssl,
+    // One connection: the advisory lock serialises runs, and a second session
+    // from this process could only queue behind it.
+    max: 1,
+    connectionTimeoutMillis: envInt("DB_CONNECTION_TIMEOUT_MS", 5_000),
+    application_name: "opspilot-migrate",
+  });
   const result: MigrationResult = { applied: 0, recorded: 0, skipped: 0 };
+  let client: PoolClient | undefined;
+
+  // "Never migrate an unverified database": name the target before touching it,
+  // without the credentials.
+  log(
+    JSON.stringify({
+      level: "info",
+      message: "migrate.target",
+      host: target.host,
+      database: target.database,
+      source: target.source,
+      tls: target.tls,
+    })
+  );
 
   try {
+    client = await migrationPool.connect();
+
     await client.query(LEDGER_SQL);
     await client.query("SELECT pg_advisory_lock($1)", [ADVISORY_LOCK_ID]);
 
@@ -148,10 +183,14 @@ export async function runMigrations(
 
     return result;
   } finally {
-    await client
-      .query("SELECT pg_advisory_unlock($1)", [ADVISORY_LOCK_ID])
-      .catch(() => undefined);
-    client.release();
+    if (client) {
+      await client
+        .query("SELECT pg_advisory_unlock($1)", [ADVISORY_LOCK_ID])
+        .catch(() => undefined);
+      client.release();
+    }
+
+    await migrationPool.end().catch(() => undefined);
   }
 }
 
@@ -164,8 +203,5 @@ if (isDirectRun) {
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
-    })
-    .finally(() => {
-      void pool.end();
     });
 }
