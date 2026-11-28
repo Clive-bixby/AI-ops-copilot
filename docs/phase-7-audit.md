@@ -173,6 +173,14 @@ as nothing polls the database 24/7** — which is exactly why a keep-warm ping m
 | Upstash Redis Free | 250 MB, **500K commands/month**, 10 GB bandwidth, 10k commands/s, persistence | Per command | **No** | **Rejected as primary.** See §3.4. Upstash's own docs recommend a paid Fixed plan for BullMQ. |
 | Self-hosted Redis in the same container | 0 | — | — | 512 MB is already tight (Node + tsx + worker + `pdf-parse`); not worth it, and it removes the "Redis optional" property. |
 
+> **Superseded 2026-11-28.** Redis documents that *"TLS is not available for Free
+> Redis Cloud Essentials plans"* — only the paid Essentials and Pro tiers, or the
+> Pro private endpoint, can encrypt. The free tier's `REDIS_URL` would therefore
+> be `redis://`, carrying its password and every queue command in clear text over
+> the public internet, which is the exposure §12 of `docs/deployment.md` exists to
+> prevent. A command cap is the smaller problem, so the deployment now uses
+> Upstash free over `rediss://`. The selection above stands as decided.
+
 ### 3.4 Why Upstash's 500K commands is the wrong budget for this app
 
 A measured BullMQ run (Nov 2026) reports an **idle worker issuing ~26 app commands per
@@ -192,6 +200,17 @@ Two things soften this for us, and one makes it fragile:
 The app also adds its own **worker heartbeat every 15s** (86,400 commands/month on
 Upstash) and health probes. Redis Cloud's ops/sec budget has no such cliff. This is a
 correction to `docs/deployment.md` §3, which currently says Upstash is "plenty".
+
+> **Superseded 2026-11-28 — the premise, not the arithmetic.** The numbers above
+> hold for a worker that never sleeps, and the fragility named here is real. What
+> changed is the premise: free Redis Cloud cannot do TLS (§3.3), so the choice
+> became a command cap with encryption or no cap without it, and `docs/deployment.md`
+> §3 now takes the cap. Two details that soften it further: on Render the container
+> spins down after 15 idle minutes, so this chatter is paid only while something is
+> happening, and exhausting the allowance fails loudly in the queue while reads,
+> search and answers keep working — nothing is billed. One figure above is also
+> wrong on its own: a 15 s heartbeat is ≈173,000 commands/month, not 86,400 (which
+> corresponds to 30 s).
 
 ### 3.5 Static web
 

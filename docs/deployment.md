@@ -10,8 +10,10 @@ about is not production-ready, it is just running.
 
 Free-tier figures were checked against each provider's own pricing and docs on
 **2026-11-23**, and re-checked on **2026-11-27** during the Phase 7 audit
-(`docs/phase-7-audit.md`). The Redis and Fly.io rows below were corrected then.
-They change; re-check before you rely on them.
+(`docs/phase-7-audit.md`), which corrected the Fly.io row. The Redis row was
+corrected again on **2026-11-28**: the audit's choice, free Redis Cloud
+Essentials, turns out to have no TLS at all, so it was replaced with Upstash.
+See §3. They change; re-check before you rely on them.
 
 ---
 
@@ -50,7 +52,7 @@ Everything else is configuration. These three are structural:
               ┌──────────▼───┐   ┌──────▼────────┐
               │ Postgres      │   │ Redis         │
               │ + pgvector    │   │ (BullMQ)      │
-              │ Neon free     │   │ Redis Cloud   │
+              │ Neon free     │   │ Upstash (TLS) │
               └───────────────┘   └───────────────┘
                          │
               ┌──────────▼───────────────┐
@@ -76,12 +78,30 @@ Two alternatives, each with a real trade-off:
 | Postgres + pgvector | **Neon** | 1 GB storage/project, 100 CU-hours/project/month, autoscale to ~2 CU (≈8 GB RAM), ~112 connections on the smallest compute, 6-hour restore window | Compute sleeps after 5 minutes idle and wakes on the next query (fast); 100 CU-hours is roughly **less than 24/7** at the minimum compute unit, so an always-busy instance will suspend for the rest of the month |
 | Postgres + pgvector | Supabase | 500 MB/project, 2 projects | Pauses after ~a week idle and needs a manual restore; no backups on free |
 | Postgres | Render | 1 GB | The free instance is **deleted after ~30 days**. Do not use it. |
-| Redis | **Redis Cloud Essentials** | 30 MB, 100 ops/sec, 30 concurrent connections, no persistence | **Selected.** Billed per operation *rate*, not per command, so an idle BullMQ worker cannot exhaust the allowance. Small, but the queue is only transport: the job ledger lives in Postgres |
-| Redis | Upstash | 250 MB, 10 GB bandwidth/month, **500K commands/month** | **Not enough on a command budget.** A BullMQ worker alone issues ~1.1M commands/month if it never sleeps, and this app's worker also writes a heartbeat every 15s (86,400 commands/month). Upstash's own docs steer BullMQ users to a paid Fixed plan |
+| Redis | **Upstash (Free)** | 250 MB, **500K commands/month**, 10 GB bandwidth/month, TLS (`rediss://`), no card | **Selected.** It is the free tier that encrypts the connection. The catch is a command budget instead of a size limit — arithmetic below |
+| Redis | Redis Cloud Essentials (free) | 30 MB, 100 ops/sec, 30 connections, no cap on commands | **Rejected: the free plan cannot do TLS.** Redis's docs are explicit — *"TLS is not available for Free Redis Cloud Essentials plans"* — so `REDIS_URL` would be `redis://` with the password and every queue command in clear text across the public internet. That is a queue anyone on the path can drain or write to, which is exactly what §12 exists to prevent. TLS is on the paid Essentials tier, and this deployment is $0 |
 | Container host | **Render (free web service)** | 512 MB RAM, 0.1 CPU | Spins down after 15 minutes with no inbound traffic; ~1 minute cold start; **ephemeral filesystem** |
 | Container host | Fly.io "Free" | $5 of usage/month, up to 3 Machines, **a card is required** | Not a card-free fallback: creating the account needs a payment method (a $1, 7-day trial is available without one). It is a credit, not a tier, and the cheapest always-on 256 MB machine is ≈ $2.19 per 30 days, so the credit covers roughly two |
 | Static web | Cloudflare Pages / Netlify | Generous free static hosting | None worth mentioning here |
 | Container host | Railway | $1 of usage/month or a one-time trial grant | Not a usable free tier |
+
+### The 500K command budget, honestly
+
+An always-on BullMQ worker issues roughly **0.7M commands/month before a single
+job runs**: a blocking poll about every 5 s (≈518K), plus this app's heartbeat
+every 15 s (≈173K). BullMQ's 30 s stalled-job check pushes an idle month to
+≈1.1M. That is why the audit rejected Upstash at first.
+
+What makes it work here is that the container is **not** always on: Render spins
+it down after 15 minutes without inbound traffic, so the worker only spends
+commands while something is actually happening. A demo that is idle most of the
+day stays well inside 500K.
+
+The failure mode is bounded and loud, not a bill: when the allowance is gone
+Upstash returns an error, Redis drops out of `/ready`, `/ingestion/health`
+reports `queue.available: false`, and uploads are refused with 503 while reads,
+search and answers keep working. If the demo ever runs hot for a whole month, the
+fix is a paid plan, not a code change.
 
 **512 MB is the real constraint** for the application container: `tsx`, Node, the
 pg pool and `pdf-parse` all live there. It is enough for a demo, not for
@@ -106,7 +126,7 @@ the values that matter:
 | `MIGRATION_DATABASE_URL` | when `DATABASE_URL` is pooled | the provider's **direct** (unpooled) string | Migrations take a session-level advisory lock, which a transaction-mode pooler cannot hold. See §7 |
 | `DATABASE_SSL` | no | leave unset | TLS is inferred: loopback off, remote on |
 | `DATABASE_SSL_CA` | recommended on a remote database | path to the provider's `ca.pem` | Without it TLS is encrypted but **unverified**: an attacker between the API and Postgres can present any certificate. Setting it turns verification on (`rejectUnauthorized: true`), and the API logs `db.tls_without_ca` once at startup while it is missing. `DATABASE_SSL=false` still wins |
-| `REDIS_URL` | yes | the provider's TLS URL (`rediss://`), token included | Ingestion queue; the API degrades without it |
+| `REDIS_URL` | yes | Upstash's `rediss://` URL, token included | Ingestion queue; the API degrades without it. The `rediss://` scheme is not optional — §12 |
 | `JWT_SECRET` | yes | `openssl rand -hex 32` | The compose default is a placeholder |
 | `JWT_EXPIRES_IN` | no | `1d` | The token cannot be revoked, so keep it short |
 | `CORS_ORIGINS` | yes | the exact web origin, e.g. `https://opspilot.pages.dev` | Empty means **no** cross-origin browser access in production |
@@ -453,6 +473,7 @@ State these on the product itself rather than discovering them in a demo:
 | `/ai/health` 503, `generation.error` says "was shut down by Google" | `LLM_MODEL` / `GEMINI_MODEL` names a retired model, so every analysis would 404 | Set a current model; `docs/phase-5.5-decision.md` names the one measured here |
 | `/ai/health` 503, `generation.model` is `unconfigured` | Unknown `LLM_PROVIDER`, or `openai-compatible` with no `LLM_MODEL` | Fix `LLM_PROVIDER`; set `LLM_MODEL` |
 | "has not been recorded" on upload or search | `EMBEDDING_PROVIDER=fixture` is set and the text was never recorded | Fixture is the CI setting. Set `gemini` (or another live provider); see §5 |
+| Ingestion stops and `queue.available: false`, with an Upstash quota error in the log | The 500K/month free command allowance is spent | Reads, search and answers keep working. Wait for the monthly reset or move to a paid plan (§3); nothing is billed either way |
 | Browser blocks every request (CORS) | `CORS_ORIGINS` does not contain the exact origin | Set it to the scheme+host with no trailing slash, then redeploy |
 | Everyone gets 429 at once | `TRUST_PROXY` unset behind a platform router | Set `TRUST_PROXY=1` |
 | Uploads fail right after a quiet period | Container was asleep and the scratch file was lost | Retry the upload; see §10 |
@@ -480,7 +501,7 @@ State these on the product itself rather than discovering them in a demo:
   list. Without it every client shares the proxy's IP, so one rate-limit bucket
   covers everyone. `TRUST_PROXY=true` is refused on purpose: it would trust a
   client-supplied `X-Forwarded-For` and let anyone skip the limiter.
-- `REDIS_URL` must be `rediss://` with the provider's token (the URL embeds it), and its port must not be published. `docker-compose.yml` binds it to `127.0.0.1` for exactly this reason: an unauthenticated Redis reachable from a network is a queue anyone can drain or write to, and this one carries ingestion jobs.
+- `REDIS_URL` must be `rediss://` with the provider's token (the URL embeds it), and its port must not be published. `docker-compose.yml` binds it to `127.0.0.1` for exactly this reason: an unauthenticated Redis reachable from a network is a queue anyone can drain or write to, and this one carries ingestion jobs. This is also why the deployment uses Upstash rather than the free Redis Cloud tier: the free tier has no TLS, so its `redis://` URL would put that token on the wire in clear text.
 - `ENABLE_DEV_ENDPOINTS=false`. The `/ai/test-*` routes stay dark.
 - `HEALTH_DETAIL=false` unless you are debugging: the detail can name internal
   hosts and ports.
