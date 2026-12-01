@@ -9,6 +9,27 @@
 
 **OpsPilot AI** is an AI operations copilot that ingests logs, tickets, and internal documents and answers operational questions with grounded, cited LLM responses.
 
+## Live demo
+
+| | |
+|---|---|
+| Web app | <https://opspilot-web.pages.dev> |
+| API | <https://opspilot-api-7sw4.onrender.com> |
+| Sign in | `demo@opspilot.dev` / `OpsPilot!Demo2026` — workspace `Northwind Ops (Demo)` |
+| AI provider health | <https://opspilot-api-7sw4.onrender.com/ai/health> |
+
+The demo runs on free tiers for $0 a month: one Render container (API + worker),
+a static build on Cloudflare Pages, Postgres with pgvector on Neon's production
+branch, and Upstash for the queue. **Free tiers sleep** — the first request after
+about 15 idle minutes can take up to a minute, which is the platform and not the
+app. The preloaded workspace is synthetic data about a fictional company.
+
+- [`docs/portfolio-demo.md`](docs/portfolio-demo.md) — what to click in three
+  minutes, the architecture, the walkthrough outline and the honest limits.
+- [`docs/phase-7-report.md`](docs/phase-7-report.md) — the deployed smoke matrix,
+  the browser suite and what was verified versus what was only read.
+- [`docs/deployment.md`](docs/deployment.md) — the operator manual.
+
 ## Why it stands out
 - **End-to-end RAG** — ingestion → chunking → embeddings → pgvector retrieval → cited answers
 - **Multi-tenant backend** — JWT auth, org scoping, RBAC, per-organization isolation
@@ -371,6 +392,61 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/opspilot_test npm run test
 unreachable, never falls back to `DATABASE_URL`, and applies the real migrations
 to that database before running. Never point it at development data. CI runs the
 same suite against a `pgvector/pgvector:pg16` service.
+
+Two checks drive the deployed instance rather than a local stack:
+
+```bash
+# the M5 smoke matrix: auth, dashboard, ingestion, retrieval, ask, investigations,
+# evidence, follow-ups, action items, comments, isolation across two real
+# organizations, 401/403/429 and the empty-result case
+node scripts/smoke-deployed.mjs
+
+# the browser suite: the strict CSP on the served page, and a sign-up from the
+# Pages origin that lands on the dashboard
+cd e2e && npm ci && npx playwright install chromium && npx playwright test
+```
+
+The smoke matrix records every case as **performed** or **not performed** and
+exits non-zero when a performed one fails. Three cannot be produced on a live free
+deployment without a controlled provider outage or a signing-key rotation, and
+say so instead of disappearing: see
+[the matrix in the Phase 7 report](docs/phase-7-report.md#2-m46--the-m5-smoke-matrix-performed).
+
+### The numbers in this repository
+
+Every figure below is reproducible with the command beside it. They are demo
+measurements on a synthetic corpus, not production benchmarks.
+
+| Figure | Command |
+|---|---|
+| 348 API unit tests | `cd apps/api && npm test` |
+| 17 web tests | `cd apps/web && npm test` |
+| 2 browser tests against the deployment | `cd e2e && npx playwright test` |
+| 23/23 performed smoke cases, 3 not performed | `node scripts/smoke-deployed.mjs` |
+| 6 runbooks, 14 tickets, 32 log events, 3 investigations, 42 chunk vectors | `node scripts/seed-demo.mjs` (verification summary) |
+| Hybrid recall@10 0.99 on the labelled set (recorded vectors) | `cd apps/api && npm run eval:retrieval` |
+| Hybrid recall@10 0.9306 on the hard held-out set | `cd apps/api && npm run eval:retrieval -- --queries hard` |
+
+That last pair is what the difference between the two sets is for: the standard
+set is gated in CI at 0.95, the held-out set sits where it sits and is ungated on
+purpose, so tuning against the gate cannot quietly overfit it.
+
+### What the live demo honestly does not do
+
+Stated here rather than discovered in the middle of a demo:
+
+- **It sleeps**, and the first request can take up to a minute.
+- **Retrieval has a 0.65 similarity floor**, so a question phrased far from the
+  corpus wording can be refused even when the answer exists — measured at 1 in 8
+  paraphrases. The floor is a deliberate setting, not an oversight.
+- **The daily AI quota is shared.** Generation is roughly 500 requests/day on the
+  Gemini free tier, counted per project; the rate limits in the code are per IP,
+  so a burst of visitors can spend the day's allowance for everyone. A
+  project-wide budget is designed (`docs/phase-7-audit.md` §12.4) and not built.
+- **Sessions are bearer tokens in `localStorage`** with no revocation beyond
+  rotating `JWT_SECRET`, and there is no password reset, MFA or email
+  verification.
+- **No backups you control** beyond Neon's 6-hour restore window.
 
 ## Environment
 - `apps/api/.env.example` — API, datastore, auth, Gemini and Ollama settings

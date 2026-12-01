@@ -302,3 +302,43 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose -f docker-compose.single.yml -f docker-compose.e2e.yml down -v
+
+  browser:
+    name: Browser (deployed app)
+    # Push to main only. Every other job here builds the change and tests a
+    # layer of it; this one needs a deployment to exist, and a pull request has
+    # not produced one. It also signs up a real organization against the live
+    # database, which is not something a PR should be able to do.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: e2e
+    env:
+      # Repository variables override the defaults, so a fork or a renamed
+      # deployment is a settings change rather than a code change.
+      E2E_BASE_URL: ${{ vars.E2E_BASE_URL || 'https://opspilot-web.pages.dev' }}
+      E2E_API_URL: ${{ vars.E2E_API_URL || 'https://opspilot-api-7sw4.onrender.com' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci
+      # Chromium only: the spec needs a real engine and one engine is enough.
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+      # The trace and screenshot from a failure are the only way to tell a cold
+      # start from a broken bundle after the fact.
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
