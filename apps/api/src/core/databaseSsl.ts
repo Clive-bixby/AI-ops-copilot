@@ -39,6 +39,44 @@ export type DatabaseSslConfig =
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
+/**
+ * The SSL parameters a connection string may carry.
+ *
+ * `pg` parses the string after the options object and lets the string win: an
+ * `sslmode` in the URL replaces whatever `ssl` object the caller passed, with
+ * `{}`. Verification then falls back to Node's bundled roots and
+ * `DATABASE_SSL_CA` is silently ignored — measured against the real Neon
+ * endpoint, where a deliberately wrong CA still connected. The TLS decision
+ * belongs to `resolveSsl`, so the string handed to `pg` must not carry a second
+ * opinion about it.
+ */
+const SSL_QUERY_PARAMS = ["sslmode", "sslrootcert", "sslcert", "sslkey", "uselibpqcompat"];
+
+/**
+ * Remove the SSL parameters from a connection string, leaving everything else
+ * (`channel_binding`, `options`, an encoded password) as it was. A string that
+ * is not a URL is returned untouched: `pg` reports the parse failure, which is
+ * a better error than one invented here.
+ */
+export function stripSslParams(connectionString: string | undefined): string | undefined {
+  if (!connectionString) {
+    return connectionString;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    return connectionString;
+  }
+
+  for (const key of SSL_QUERY_PARAMS) {
+    url.searchParams.delete(key);
+  }
+
+  return url.toString();
+}
+
 export function resolveSsl(options: DatabaseSslOptions): DatabaseSslConfig {
   const explicit = options.ssl?.trim().toLowerCase();
 

@@ -127,10 +127,10 @@ the values that matter:
 
 | Variable | Required | Production value | Why |
 |---|---|---|---|
-| `DATABASE_URL` | yes | Neon **pooled** connection string | Must include `?sslmode=require` for a remote host |
+| `DATABASE_URL` | yes | Neon **pooled** connection string | Neon's own string carries `?sslmode=require`. The app strips `sslmode` (and `sslrootcert`/`sslcert`/`sslkey`) before handing the string to `pg`, because `pg` lets the URL's mode replace the `ssl` object — the CA below was silently ignored until that was fixed. Keep everything else (`channel_binding`) as Neon writes it |
 | `MIGRATION_DATABASE_URL` | when `DATABASE_URL` is pooled | the provider's **direct** (unpooled) string | Migrations take a session-level advisory lock, which a transaction-mode pooler cannot hold. Optional on Neon: `migrate.ts` falls back to `DATABASE_URL_UNPOOLED` (the name `neon env pull` writes) before `DATABASE_URL`. See §7 |
 | `DATABASE_SSL` | no | leave unset | TLS is inferred: loopback off, remote on |
-| `DATABASE_SSL_CA` | recommended on a remote database | path to the provider's `ca.pem` | Without it TLS is encrypted but **unverified**: an attacker between the API and Postgres can present any certificate. Setting it turns verification on (`rejectUnauthorized: true`), and the API logs `db.tls_without_ca` once at startup while it is missing. `DATABASE_SSL=false` still wins |
+| `DATABASE_SSL_CA` | yes in production | `/app/certs/isrg-root-x1.pem` (shipped in the image, set by `render.yaml`) | Turns verification on (`rejectUnauthorized: true`). Without it TLS is encrypted but **unverified**: an attacker between the API and Postgres can present any certificate, and the API logs `db.tls_without_ca` once at startup. Neon's endpoints chain to Let's Encrypt's **ISRG Root X1**, which is the PEM in the image (`apps/api/certs/isrg-root-x1.pem`, sha256 `96:BC:EC:…:08:C6`, valid to 2035-06-04) — a provider with a different CA needs its own file here instead. An unreadable path stops the process. `DATABASE_SSL=false` still wins |
 | `REDIS_URL` | yes | Upstash's `rediss://` URL, token included | Ingestion queue; the API degrades without it. The `rediss://` scheme is not optional — §12 |
 | `JWT_SECRET` | yes | `openssl rand -hex 32` | The compose default is a placeholder |
 | `JWT_EXPIRES_IN` | no | `1d` | The token cannot be revoked, so keep it short |
@@ -205,9 +205,11 @@ Two connection facts this run made concrete, both now encoded in the code:
   anything else.
 
 What this did **not** prove: a deploy on Render itself, a certificate-verified
-TLS connection (`DATABASE_SSL_CA` was unset, so the connection was encrypted but
-unverified), or retrieval quality — the single search hit was a smoke test of the
-round trip, not a measurement.
+TLS connection (`DATABASE_SSL_CA` was unset at the time, so the connection was
+encrypted but unverified), or retrieval quality — the single search hit was a
+smoke test of the round trip, not a measurement. The CA gap is closed since: the
+image ships ISRG Root X1 and the container connected with verification on and no
+`db.tls_without_ca` (M4.3).
 
 ---
 

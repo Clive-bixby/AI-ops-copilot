@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { Pool, type PoolClient } from "pg";
 
+import { stripSslParams } from "../core/databaseSsl.js";
 import { resolveMigrationTarget } from "./migrationTarget.js";
 
 // Resolved from this file so the script works from any working directory and
@@ -83,7 +84,11 @@ export async function runMigrations(
   const migrations = readMigrations();
   const target = resolveMigrationTarget();
   const migrationPool = new Pool({
-    connectionString: target.url,
+    // The target keeps the string exactly as it came from the variable, so the
+    // audit line describes reality; the string handed to `pg` drops its
+    // `sslmode` because pg lets the URL replace the CA settings below, which
+    // would run the migration unverified while `tls` claimed `verify-full`.
+    connectionString: stripSslParams(target.url) ?? target.url,
     ssl: target.ssl,
     // One connection: the advisory lock serialises runs, and a second session
     // from this process could only queue behind it.

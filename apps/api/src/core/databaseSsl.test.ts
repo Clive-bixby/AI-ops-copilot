@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { resolveSsl } from "./databaseSsl.js";
+import { Client } from "pg";
+
+import { resolveSsl, stripSslParams } from "./databaseSsl.js";
 
 const PEMS = {
   root: "-----BEGIN CERTIFICATE-----\nroot\n-----END CERTIFICATE-----\n",
@@ -87,5 +89,41 @@ describe("resolveSsl", () => {
       resolveSsl({ connectionString: "not a url" }),
       undefined
     );
+  });
+});
+
+describe("stripSslParams", () => {
+  it("removes the SSL parameters and keeps the rest of the URL", () => {
+    assert.equal(
+      stripSslParams(`${remote}?sslmode=require&channel_binding=require&application_name=api`),
+      "postgres://ops:ops@db.example.com:5432/opspilot?channel_binding=require&application_name=api"
+    );
+
+    assert.equal(
+      stripSslParams(`${remote}?sslmode=verify-full&sslrootcert=/certs/ca.pem`),
+      remote
+    );
+  });
+
+  it("leaves a URL without SSL parameters, or one it cannot parse, untouched", () => {
+    assert.equal(stripSslParams(remote), remote);
+    assert.equal(stripSslParams("not a url"), "not a url");
+    assert.equal(stripSslParams(undefined), undefined);
+  });
+
+  it("stops pg from replacing the explicit CA with the URL's sslmode", () => {
+    // Regression guard for the failure this exists for: with `sslmode` still in
+    // the string, pg discards the ssl object, so the CA is never used and a
+    // wrong one connects happily.
+    const client = new Client({
+      connectionString: stripSslParams(`${remote}?sslmode=require`),
+      ssl: { ca: PEMS.root, rejectUnauthorized: true },
+    });
+    const ssl = (
+      client as unknown as { connectionParameters: { ssl: { ca?: string; rejectUnauthorized?: boolean } } }
+    ).connectionParameters.ssl;
+
+    assert.equal(ssl.ca, PEMS.root);
+    assert.equal(ssl.rejectUnauthorized, true);
   });
 });

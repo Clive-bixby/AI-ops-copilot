@@ -20,6 +20,13 @@ RUN npm ci --include=dev --no-audit --no-fund
 COPY tsconfig.json ./
 COPY migrations ./migrations
 COPY src ./src
+# The CA the database is verified against. Neon's endpoints chain to Let's
+# Encrypt's ISRG Root X1, and it is shipped here as one root rather than a system
+# store so verification is anchored to exactly the CA this deployment expects.
+# `render.yaml` points DATABASE_SSL_CA at this path; without it the connection is
+# encrypted but unverified. A path the process cannot read stops startup by
+# design, so the two must stay in step.
+COPY certs ./certs
 # Supervisor for the single-container topology (API + worker in one process
 # group). Unused by the default CMD below.
 COPY run-all.mjs ./

@@ -61,10 +61,13 @@ services:
       # same URL without the `-pooler` suffix).
       - key: MIGRATION_DATABASE_URL
         sync: false
-      # DATABASE_SSL_CA is deliberately absent until the CA bundle ships inside
-      # the image: a path to a file that does not exist makes the process exit,
-      # so declaring it now would only invite that failure. Until then a remote
-      # connection is TLS but unverified, and the API logs `db.tls_without_ca`.
+      - key: DATABASE_SSL_CA
+        value: /app/certs/isrg-root-x1.pem
+      # The CA shipped in the image (Dockerfile COPY certs). Neon's endpoints
+      # chain to Let's Encrypt's ISRG Root X1, so this turns verification on
+      # instead of the previous encrypted-but-unverified connection. The path is
+      # the image's own, not a host path: a file that cannot be read stops the
+      # process by design, so changing the Dockerfile COPY means changing this.
       - key: REDIS_URL
         sync: false
       - key: JWT_SECRET

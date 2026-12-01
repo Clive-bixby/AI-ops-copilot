@@ -3,7 +3,7 @@ import "../config/env.js";
 import { Pool, types } from "pg";
 
 import { envInt } from "../config/env.js";
-import { resolveSsl } from "./databaseSsl.js";
+import { resolveSsl, stripSslParams } from "./databaseSsl.js";
 import { logger } from "./logger.js";
 import { isPooledHost } from "./pooledHost.js";
 
@@ -58,6 +58,9 @@ function readHostname(url: string | undefined): string | undefined {
 
 const databaseHost = readHostname(process.env.DATABASE_URL);
 const statementTimeoutMs = envInt("DB_STATEMENT_TIMEOUT_MS", 30_000);
+// `resolveSsl` owns the TLS decision, so the string must not repeat it: a
+// `sslmode` would replace the CA settings with `{}` (see `databaseSsl.ts`).
+const connectionString = stripSslParams(process.env.DATABASE_URL);
 
 /**
  * `statement_timeout` is a session GUC, so it is passed as a startup parameter
@@ -74,7 +77,7 @@ const statementOptions =
     : undefined;
 
 export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString,
   ssl,
   max: envInt("DB_POOL_MAX", 10),
   connectionTimeoutMillis: envInt("DB_CONNECTION_TIMEOUT_MS", 5_000),
