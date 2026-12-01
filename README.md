@@ -406,5 +406,6 @@ apps/web/src
 - `/ai/test-*` development routes answer 404 unless `ENABLE_DEV_ENDPOINTS=true`
 - Uploads capped at 10 MB and restricted to parseable document types
 
+
 ## Author
 Built by Aryan Yadav — [GitHub](https://github.com/Clive-bixby)
