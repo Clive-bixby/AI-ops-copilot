@@ -6,15 +6,24 @@ remains. The plan it implements is `docs/phase-7-audit.md`; the deployment
 manual it produces is `docs/deployment.md`.
 
 - Repository: `github.com/Clive-bixby/AI-ops-copilot`, branch `main`.
-  **Everything below is committed and pushed**; `main` and `origin/main` were
-  level at `77d5bc1` (2026-12-01) before the M4.3 work in the next section.
+  **Everything below is committed and pushed**; `main` and `origin/main` are
+  level at `83ae46f` (2026-12-01) for everything except the M4.4 preparation
+  described below, which is **uncommitted** on purpose (nothing is committed
+  without being asked).
 - Phase 7 covers **M4.1–M4.8** (the milestones in `docs/phase-7-audit.md` §10).
   M4.1 and M4.2 are committed. The `apps/api` image is built and verified
   against the real Neon and Upstash services (**M4.3 preparation**). The Render
-  service itself is **not created**. M4.4–M4.8 have not started.
+  service itself is **not created**. **M4.4** has been prepared (the web build
+  is verified against the Render API origin and the Pages settings are in
+  `docs/deployment.md` §6) but the Pages project is **not created**; M4.5–M4.8
+  have not started.
 - Last verification: `cd apps/api && npm test` → **348/348 pass**;
   `npm run typecheck` → exit 0; `cd apps/web && npm test` → pass;
   `VITE_API_URL=http://localhost:3210 npm run build` → exit 0, emits `_headers`.
+  M4.4 preparation: `VITE_API_URL=https://opspilot-api.onrender.com npm run
+  build` → exit 0, `dist/_headers` `connect-src` carries that origin and one
+  `sha256-` hash, `dist/_redirects` present; **nothing served from Cloudflare
+  yet**.
 - Nothing is committed or pushed without being asked.
 
 ## Commits (pushed)
@@ -25,7 +34,9 @@ manual it produces is `docs/deployment.md`.
 | `ef260b7` | M4.1 follow-up — move the queue to Upstash, because free Redis Cloud cannot do TLS (docs only) |
 | `a7b7669` | M4.2 — talk to Neon's pooler without breaking either pool (pooled `options=` fix, `DATABASE_URL_UNPOOLED` migration precedence, `docs/deployment.md` §4.2) |
 | `77d5bc1` | Track the Neon CLI's project config (`neon.ts`, `@neon/*` at the root, `.neon` ignored) |
-| next | M4.3 — verify the database's certificate with a CA shipped in the image |
+| `86d94d5` | M4.3 — verify the database's certificate with a CA shipped in the image |
+| `5cabd00` | Rewrite this handoff to the pushed state |
+| `83ae46f` | Pin the Render service to Ohio (`us-east-2`), the same region as Neon |
 
 ## What M4.3 changed (this commit)
 
@@ -190,7 +201,7 @@ plan's 512 MB, and retrieval quality (the M4.2 search hit was a smoke test).
 | Milestone | Scope | Status |
 |---|---|---|
 | **M4.3 — API deploy** | Create `opspilot-api` on Render from `render.yaml`; enter `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `GEMINI_API_KEY` as `sync: false` secrets and `CORS_ORIGINS` = the Pages origin; `/health` probe | image verified, service **not created** |
-| **M4.4 — Web deploy** | Cloudflare Pages from `apps/web/dist`; `VITE_API_URL` is baked in at **build time**; then CORS preflight from the Pages origin, SPA deep link, CSP header with the `sha256-` script hash | not started |
+| **M4.4 — Web deploy** | Cloudflare Pages from `apps/web/dist`; `VITE_API_URL` is baked in at **build time**; then CORS preflight from the Pages origin, SPA deep link, CSP header with the `sha256-` script hash | web build verified for the Render API origin; Pages project **not created** (settings in `docs/deployment.md` §6) |
 | **M4.5 — Demo data** | `scripts/seed-demo.mjs`, six canned questions with citations, one live visitor question; landing copy including the privacy disclosure | not started |
 | **M4.6 — M5 smoke matrix** | ~15 cases recorded performed/not-performed (auth, dashboard, ingestion, retrieval, ask, investigation, evidence, follow-up, action item, comment, logout, plus 401/403/429/provider-down/empty/cold-start); tenant isolation re-proven on the deployed instance with two orgs | not started |
 | **M4.7 — M6 browser E2E** | One Playwright spec + CI job asserting the CSP header and the post-login dashboard; needs a push to `main` | not started |
