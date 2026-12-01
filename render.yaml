@@ -23,6 +23,11 @@ services:
     name: opspilot-api
     runtime: docker
     plan: free
+    # us-east-2 (Ohio), the same region as the Neon project
+    # (`aws-us-east-2`), so database round trips stay inside one region.
+    # A service's region is fixed once it is created, so set it before the
+    # first Blueprint sync.
+    region: ohio
     dockerContext: ./apps/api
     dockerfilePath: ./apps/api/Dockerfile
     healthCheckPath: /health
