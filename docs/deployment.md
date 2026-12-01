@@ -15,6 +15,11 @@ corrected again on **2026-11-28**: the audit's choice, free Redis Cloud
 Essentials, turns out to have no TLS at all, so it was replaced with Upstash.
 See §3. They change; re-check before you rely on them.
 
+The Neon and Upstash paths below were then exercised end to end on
+**2026-12-01** against real free-tier projects, through this application's own
+code rather than a scratch client. §4.2 records what that proved, and §9 what a
+cold `/ready` still does while the dependencies wake.
+
 ---
 
 ## 1. The three things that block a free deployment
@@ -123,7 +128,7 @@ the values that matter:
 | Variable | Required | Production value | Why |
 |---|---|---|---|
 | `DATABASE_URL` | yes | Neon **pooled** connection string | Must include `?sslmode=require` for a remote host |
-| `MIGRATION_DATABASE_URL` | when `DATABASE_URL` is pooled | the provider's **direct** (unpooled) string | Migrations take a session-level advisory lock, which a transaction-mode pooler cannot hold. See §7 |
+| `MIGRATION_DATABASE_URL` | when `DATABASE_URL` is pooled | the provider's **direct** (unpooled) string | Migrations take a session-level advisory lock, which a transaction-mode pooler cannot hold. Optional on Neon: `migrate.ts` falls back to `DATABASE_URL_UNPOOLED` (the name `neon env pull` writes) before `DATABASE_URL`. See §7 |
 | `DATABASE_SSL` | no | leave unset | TLS is inferred: loopback off, remote on |
 | `DATABASE_SSL_CA` | recommended on a remote database | path to the provider's `ca.pem` | Without it TLS is encrypted but **unverified**: an attacker between the API and Postgres can present any certificate. Setting it turns verification on (`rejectUnauthorized: true`), and the API logs `db.tls_without_ca` once at startup while it is missing. `DATABASE_SSL=false` still wins |
 | `REDIS_URL` | yes | Upstash's `rediss://` URL, token included | Ingestion queue; the API degrades without it. The `rediss://` scheme is not optional — §12 |
@@ -138,6 +143,7 @@ the values that matter:
 | `ENABLE_DEV_ENDPOINTS` | no | `false` | `/ai/test-*` stay dark |
 | `HEALTH_DETAIL` | no | `false` | `true` adds dependency errors to `/ready` |
 | `DB_POOL_MAX` | no | `5` on a 512 MB host | Neon caps connections; a smaller pool is safer |
+| `DB_STATEMENT_TIMEOUT_MS` | no | leave the default | Not sent on a pooled connection: Neon's pooler rejects the startup parameter (`08P01`). A transaction-mode pooler cannot enforce a session GUC either, so the ceiling applies to direct and self-hosted connections only |
 | `INGESTION_CONCURRENCY` | no | `1` on a 512 MB host | Each concurrent job holds a parse + embed in memory |
 
 `PORT` defaults to 3000. The web build needs `VITE_API_URL` **at build time** —
@@ -165,6 +171,43 @@ document and a visitor's own question all embed for real, which is the only way 
 was not seeded with. `fixture` stays in the codebase for CI, where recorded vectors keep a run deterministic; it
 is not the demo setting. A self-hosted `ollama` or `openai-compatible` endpoint keeps everything on your machine
 if the free tier's terms are unacceptable — the cost is the machine.
+
+### 4.2 Verified against the real services (2026-12-01)
+
+Section 3 quotes provider docs. This section is what actually happened against a
+free Neon project (Postgres 17, `pgvector`) and a free Upstash database, using
+the running API and worker.
+
+| Step | What was observed |
+|---|---|
+| Provisioning | `neon init` linked the branch; `neon deploy` pulled five variables — `DATABASE_URL` (pooled), `DATABASE_URL_UNPOOLED`, `NEON_BRANCH`, `NEON_BRANCH_ID`, `NEON_FUNCTION_HOST_SUFFIX` — with no duplicate keys and without touching the other variables already in `.env` |
+| Migrations | `db:migrate` logged `migrate.target` with the **direct** host (`ep-….neon.tech`, no `-pooler`), `source: DATABASE_URL_UNPOOLED`, `tls: encrypted-unverified`, then applied 10 migrations; `schema_migrations` and every application table were present afterwards |
+| Readiness | `/ready` 200 with `database.up` at 265–282 ms warm and `redis.up` at 1265 ms on the first probe after connecting |
+| Auth | `POST /auth/register` 201, `GET /auth/me` 200, `GET /organization/members` 200 with the owner membership registration created |
+| Ingest | `POST /tickets/ingest` 201 → `count 2`, `jobsQueued 2`, `indexingError null` |
+| Worker | `worker.started` (concurrency 2), then `ingestion.ticket_indexed` twice with `embeddingModel: gemini-embedding-001`, `embeddingDimensions: 768`, and `worker.job_completed` twice; `GET /ingestion/jobs` reported `succeeded` for both |
+| Queue drain | Upstash `bull:*` keys afterwards: `wait 0`, `active 0`, `completed 2`, `failed 0` |
+| Retrieval | `POST /ai/search` 200, one hit from the ingested ticket — the vector round-tripped through pgvector and came back through the app's own hybrid search |
+| Upstash transport | TLS handshake plus `PING` through the app's `redis` client: `PONG`, Redis 8.4.0, 1.35 s for the first one on a fresh connection |
+
+Two connection facts this run made concrete, both now encoded in the code:
+
+- **The pooler rejects `options=`.** Sending `statement_timeout` as a startup
+  parameter fails with `08P01 unsupported startup parameter in options:
+  statement_timeout`. `core/db.ts` therefore omits `DB_STATEMENT_TIMEOUT_MS` on a
+  pooled host (see the §4 table), which is correct anyway: a transaction-mode
+  pooler cannot hold a session GUC.
+- **`dotenv` never overrides the process environment.** A variable already
+  exported by the shell shadows the same key in `.env`, silently. The first run
+  here listened on a random port because the shell exported `PORT=0` while
+  `.env` said `PORT=3210`, and the log line read `"port":0`. If the API is not
+  on the port you expect, compare `process.env` with the file before editing
+  anything else.
+
+What this did **not** prove: a deploy on Render itself, a certificate-verified
+TLS connection (`DATABASE_SSL_CA` was unset, so the connection was encrypted but
+unverified), or retrieval quality — the single search hit was a smoke test of the
+round trip, not a measurement.
 
 ---
 
@@ -432,6 +475,34 @@ Then in a browser: sign in, check the embeddings badge in the top bar, open
 Operations, and run one search. A 200 from `/ready` proves the process and the
 database; it does not prove retrieval.
 
+### `/ready` answers 503 for the first seconds after a cold start
+
+Both readiness probes have a hard budget, and a suspended database or a fresh TLS
+connection blows through it before it warms up. Measured on the free tier on
+2026-12-01:
+
+| Probe | Budget | Cold | Warm |
+|---|---|---|---|
+| Postgres (Neon after autosuspend) | 2000 ms (`app.ts`) | ~3.3 s to open the first pooled connection | 265–282 ms |
+| Redis (Upstash, TLS handshake) | 1500 ms (`core/queue.ts`) | 1.27–1.35 s for one `PING` | tens of ms once connected |
+
+So the first `/ready` calls after a deploy — or after the container and the
+database have both been idle — can legitimately return **503** with
+`checks.database.down` or `checks.redis.down`, log `health.database_probe_failed`
+or `health.redis_probe_failed`, and then return 200 two seconds later with
+nothing wrong. Two consequences:
+
+- **Never use `/ready` as the platform health check.** Render probes `/health`
+  (`render.yaml`), which performs no I/O. A cold 503 from `/ready` fails a deploy
+  that would otherwise have started fine.
+- **Retry in monitoring before alerting** — a few attempts over ~10 s — and read
+  the payload, not just the status: `database.up` / `redis.up` with their
+  latencies is the signal worth paging on.
+
+Raising the budgets is the wrong fix on a free host. They exist so a wedged
+dependency is reported in seconds instead of holding a request until the
+platform's own timeout.
+
 ---
 
 ## 10. What $0 does not buy
@@ -466,7 +537,9 @@ State these on the product itself rather than discovering them in a demo:
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `/ready` 503 in the first seconds after a cold start, 200 shortly after | The cold probe exceeded its budget (2000 ms Postgres, 1500 ms Redis/TLS) | Expected. Probe `/health` for liveness and retry `/ready`; see §9 |
 | `/ready` 503 | Database unreachable, wrong TLS mode, or pool exhausted | Set `DATABASE_SSL` / `?sslmode=require`; lower `DB_POOL_MAX`; check Neon is not suspended |
+| Log says `"server.started","port":0` and nothing answers on the expected port | A shell variable shadowed `PORT`; `dotenv` never overrides the process environment | Unset it, or start with `PORT=3210` in front of the command |
 | `/ready` 200 but `checks.redis.down` | Redis unreachable | Ingestion stops, the rest works. Check `REDIS_URL` is the provider's `rediss://` URL |
 | `Refusing to migrate over the pooled connection` | Migrations were pointed at a transaction-mode pooler | Set `MIGRATION_DATABASE_URL` to the direct string (§7) |
 | `/ai/health` 503, "EMBEDDING_BASE_URL is required" | `EMBEDDING_PROVIDER=openai-compatible` without a URL | Set `EMBEDDING_BASE_URL`, or switch to `gemini` |

@@ -1,4 +1,7 @@
 import { resolveSsl, type DatabaseSslConfig } from "../core/databaseSsl.js";
+import { isPooledHost } from "../core/pooledHost.js";
+
+export { isPooledHost };
 
 /**
  * Which database a migration may run against, and over what kind of connection.
@@ -13,16 +16,18 @@ import { resolveSsl, type DatabaseSslConfig } from "../core/databaseSsl.js";
  *
  * Neon documents this directly: session-level advisory locks are not supported
  * on pooled connections, and schema migrations belong on a direct connection.
- * So migrations read `MIGRATION_DATABASE_URL` when it is set and otherwise fall
- * back to `DATABASE_URL`, and a pooled hostname is refused rather than quietly
- * losing the guarantee. The lock and the checksum ledger are unchanged.
+ * So migrations read `MIGRATION_DATABASE_URL` when it is set, then Neon's own
+ * `DATABASE_URL_UNPOOLED` (which `neon env pull` writes next to the pooled
+ * `DATABASE_URL`), and only then `DATABASE_URL`. A pooled hostname is refused
+ * rather than quietly losing the guarantee. The lock and the checksum ledger are
+ * unchanged.
  */
 
 export type MigrationTarget = {
   /** Connection string migrations use. */
   url: string;
   /** Which variable it came from, so the log line says what was actually used. */
-  source: "MIGRATION_DATABASE_URL" | "DATABASE_URL";
+  source: "MIGRATION_DATABASE_URL" | "DATABASE_URL_UNPOOLED" | "DATABASE_URL";
   /** Host and database, for an audit line that carries no credentials. */
   host: string;
   database: string;
@@ -31,23 +36,25 @@ export type MigrationTarget = {
   ssl: DatabaseSslConfig;
 };
 
-/** Neon's pooled hostname convention is a `-pooler` suffix; PgBouncer is generic. */
-const POOLED_HOST = /(^|[.-])pooler([.-]|$)/i;
-
-export function isPooledHost(hostname: string): boolean {
-  return POOLED_HOST.test(hostname);
-}
-
 export function resolveMigrationTarget(
   env: NodeJS.ProcessEnv = process.env
 ): MigrationTarget {
   const explicit = env.MIGRATION_DATABASE_URL?.trim();
+  // Neon ships both strings in one file: DATABASE_URL is pooled, and the unpooled
+  // one is named for what migrations need. Reading it means `neon env pull` is
+  // enough to migrate, with no variable renamed by hand.
+  const unpooled = env.DATABASE_URL_UNPOOLED?.trim();
   const fallback = env.DATABASE_URL?.trim();
-  const url = explicit || fallback;
+  const url = explicit || unpooled || fallback;
+  const source = explicit
+    ? "MIGRATION_DATABASE_URL"
+    : unpooled
+      ? "DATABASE_URL_UNPOOLED"
+      : "DATABASE_URL";
 
   if (!url) {
     throw new Error(
-      "MIGRATION_DATABASE_URL or DATABASE_URL must be set to run migrations."
+      "MIGRATION_DATABASE_URL, DATABASE_URL_UNPOOLED or DATABASE_URL must be set to run migrations."
     );
   }
 
@@ -55,9 +62,7 @@ export function resolveMigrationTarget(
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error(
-      `${explicit ? "MIGRATION_DATABASE_URL" : "DATABASE_URL"} is not a valid connection URL.`
-    );
+    throw new Error(`${source} is not a valid connection URL.`);
   }
 
   if (isPooledHost(parsed.hostname)) {
@@ -79,7 +84,7 @@ export function resolveMigrationTarget(
 
   return {
     url,
-    source: explicit ? "MIGRATION_DATABASE_URL" : "DATABASE_URL",
+    source,
     host: parsed.hostname,
     database: decodeURIComponent(parsed.pathname.replace(/^\//, "")) || "(default)",
     tls:

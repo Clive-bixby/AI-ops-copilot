@@ -27,6 +27,26 @@ test("prefers MIGRATION_DATABASE_URL over DATABASE_URL", () => {
   assert.equal(target.source, "MIGRATION_DATABASE_URL");
 });
 
+test("prefers Neon's DATABASE_URL_UNPOOLED over the pooled DATABASE_URL", () => {
+  const target = resolveMigrationTarget({
+    DATABASE_URL: POOLED,
+    DATABASE_URL_UNPOOLED: DIRECT,
+  });
+
+  assert.equal(target.url, DIRECT);
+  assert.equal(target.source, "DATABASE_URL_UNPOOLED");
+});
+
+test("an explicit MIGRATION_DATABASE_URL still wins over DATABASE_URL_UNPOOLED", () => {
+  const target = resolveMigrationTarget({
+    DATABASE_URL: POOLED,
+    DATABASE_URL_UNPOOLED: POOLED,
+    MIGRATION_DATABASE_URL: DIRECT,
+  });
+
+  assert.equal(target.source, "MIGRATION_DATABASE_URL");
+});
+
 test("refuses a pooled host: the session advisory lock would not be safe", () => {
   assert.throws(
     () => resolveMigrationTarget({ DATABASE_URL: POOLED }),

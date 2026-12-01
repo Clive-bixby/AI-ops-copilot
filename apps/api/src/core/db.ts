@@ -5,6 +5,7 @@ import { Pool, types } from "pg";
 import { envInt } from "../config/env.js";
 import { resolveSsl } from "./databaseSsl.js";
 import { logger } from "./logger.js";
+import { isPooledHost } from "./pooledHost.js";
 
 // The schema uses TIMESTAMP WITHOUT TIME ZONE and stores UTC values. Parse
 // those values as UTC so API responses do not shift by the server timezone.
@@ -42,13 +43,43 @@ if (ssl !== undefined && ssl.rejectUnauthorized === false) {
  * DB_STATEMENT_TIMEOUT_MS=0 disables the statement ceiling; migrations opt out
  * explicitly so a long backfill is not cut in half.
  */
+/** Hostname from a connection string, or undefined when it cannot be parsed. */
+function readHostname(url: string | undefined): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+const databaseHost = readHostname(process.env.DATABASE_URL);
+const statementTimeoutMs = envInt("DB_STATEMENT_TIMEOUT_MS", 30_000);
+
+/**
+ * `statement_timeout` is a session GUC, so it is passed as a startup parameter
+ * instead of a `SET` that a transaction-mode pooler discards between clients.
+ * Neon's pooler rejects that parameter outright (`08P01`, "unsupported startup
+ * parameter in options") and every connection through it fails — which is the
+ * whole point of a pooled URL, so a pooled host simply omits it. A direct or
+ * self-hosted connection keeps the ceiling.
+ */
+const statementOptions =
+  statementTimeoutMs > 0 &&
+  !(databaseHost !== undefined && isPooledHost(databaseHost))
+    ? `-c statement_timeout=${statementTimeoutMs}`
+    : undefined;
+
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl,
   max: envInt("DB_POOL_MAX", 10),
   connectionTimeoutMillis: envInt("DB_CONNECTION_TIMEOUT_MS", 5_000),
   idleTimeoutMillis: envInt("DB_IDLE_TIMEOUT_MS", 30_000),
-  options: `-c statement_timeout=${envInt("DB_STATEMENT_TIMEOUT_MS", 30_000)}`,
+  ...(statementOptions ? { options: statementOptions } : {}),
   application_name: "opspilot-api",
 })
 
