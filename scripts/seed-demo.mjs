@@ -303,26 +303,69 @@ record the removal in the incident log if the person was on call.
   },
 ];
 
-async function uploadDocuments(existingFilenames) {
+/**
+ * One upload, with the one retry the API asks for.
+ *
+ * A 503 means the row was stored but Redis never accepted the job — the
+ * documented cold-start shape of a free Upstash instance, where the first
+ * connection takes over a second. The stored row is deleted before the retry so
+ * a re-run does not end up with two documents of the same name, and a second
+ * failure is left for `verify()` to report instead of being swallowed.
+ */
+async function uploadOne(doc) {
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([doc.content], { type: "text/markdown" }),
+    doc.filename
+  );
+  try {
+    await call("POST", "/documents/upload", form);
+    console.log(`  uploaded ${doc.filename}`);
+    return 1;
+  } catch (error) {
+    const storedId = error.data && (error.data.documentId || error.data.document?.id);
+    if (error.status === 503) {
+      console.log(`  upload deferred ${doc.filename}: ${error.message}`);
+      if (storedId) await call("DELETE", `/documents/${storedId}`).catch(() => undefined);
+      await sleep(3000);
+      const retried = new FormData();
+      retried.append(
+        "file",
+        new Blob([doc.content], { type: "text/markdown" }),
+        doc.filename
+      );
+      try {
+        await call("POST", "/documents/upload", retried);
+        console.log(`  uploaded ${doc.filename} on retry`);
+        return 1;
+      } catch (retryError) {
+        console.log(`  upload failed ${doc.filename}: ${retryError.message}`);
+        return 0;
+      }
+    }
+    console.log(`  upload failed ${doc.filename}: ${error.message}`);
+    return 0;
+  }
+}
+
+async function uploadDocuments(existingList) {
+  const byFilename = new Map(existingList.map((doc) => [doc.filename, doc]));
   let uploaded = 0;
+
   for (const doc of documents) {
-    if (existingFilenames.has(doc.filename)) {
+    const existing = byFilename.get(doc.filename);
+    if (existing && existing.processingStatus !== "failed") {
       console.log(`  exists ${doc.filename}`);
       continue;
     }
-    const form = new FormData();
-    form.append(
-      "file",
-      new Blob([doc.content], { type: "text/markdown" }),
-      doc.filename
-    );
-    try {
-      await call("POST", "/documents/upload", form);
-      uploaded += 1;
-      console.log(`  uploaded ${doc.filename}`);
-    } catch (error) {
-      console.log(`  upload failed ${doc.filename}: ${error.message}`);
+    if (existing) {
+      // `failed` is terminal: the API deletes the uploaded original once the
+      // retries run out, so the only repair is a fresh upload of the same file.
+      await call("DELETE", `/documents/${existing.id}`);
+      console.log(`  replaced failed ${doc.filename}`);
     }
+    uploaded += await uploadOne(doc);
   }
   return uploaded;
 }
@@ -481,6 +524,14 @@ function buildLogs() {
 async function ingestTickets() {
   const out = await call("POST", "/tickets/ingest", tickets);
   console.log(`  ingesting ${out.count} tickets, jobs queued ${out.jobsQueued}`);
+  // Not a failure: the rows exist and most are indexed. It is worth saying out
+  // loud, because the one ticket without a job is invisible in every count.
+  if (out.jobsQueued < out.count) {
+    console.log(
+      `  ! ${out.count - out.jobsQueued} ticket(s) stored without an ingestion job (Redis cold start); ` +
+        "they will not appear in citation results until the queue accepts a job for them"
+    );
+  }
 }
 
 async function ingestLogs() {
@@ -692,6 +743,58 @@ async function seedInvestigations() {
 }
 
 // ------------------------------------------------------------------ checks ---
+/**
+ * The six questions the demo offers, kept identical to
+ * `apps/api/src/scripts/recordDemoFixtures.ts` and `apps/web`. Each must come
+ * back with at least one citation: a canned question that retrieves nothing is
+ * a broken demo, not a hard visitor question.
+ */
+const CANNED_QUESTIONS = [
+  "How do we recover from PostgreSQL connection pool exhaustion?",
+  "What is the rollback procedure for a failed deployment?",
+  "Why did checkout return 502s after release 2026.11.19-3?",
+  "What should we do when the payment gateway times out at peak traffic?",
+  "What does a missing ingestion worker heartbeat mean?",
+  "Which open tickets need immediate triage?",
+];
+
+/**
+ * Asks every canned question through the real RAG path and reports what each
+ * one cited. `AI_RATE_LIMIT_MAX` defaults to 20 per minute, so six sequential
+ * questions stay inside one window.
+ */
+async function verifyCannedQuestions() {
+  const failures = [];
+  console.log("\ncanned questions:");
+
+  for (const question of CANNED_QUESTIONS) {
+    try {
+      const answer = await call("POST", "/ai/ask", { question });
+      const sources = Array.isArray(answer.sources) ? answer.sources : [];
+      const cited = sources.filter((source) => source && source.sourceId).length;
+      const totalMs = Math.round(answer.metrics?.totalMs ?? 0);
+
+      console.log(
+        `  - ${answer.confidence ?? "unknown"} · ${cited} citation(s) · ${totalMs}ms · "${question}"`
+      );
+      for (const source of sources.slice(0, 2)) {
+        console.log(
+          `      ${source.sourceType} ${String(source.sourceId).slice(0, 8)} chunk ${source.chunkIndex}`
+        );
+      }
+
+      if (cited === 0) failures.push(`canned question answered with no citations: "${question}"`);
+      if (!answer.answer || !String(answer.answer).trim()) {
+        failures.push(`canned question returned an empty answer: "${question}"`);
+      }
+    } catch (error) {
+      failures.push(`canned question failed: "${question}" — ${error.message}`);
+    }
+  }
+
+  return failures;
+}
+
 async function verify() {
   const checks = [];
   const failures = [];
@@ -703,6 +806,16 @@ async function verify() {
   );
   checks.push(`documents: ${docList.length} ${JSON.stringify(statusCounts)}`);
   if (docList.length === 0) failures.push("no documents were indexed");
+
+  // A document that ended in `failed` never got chunks, so the corpus is
+  // smaller than the demo claims. Counting rows alone hid two of these on the
+  // first real run: the row exists, so `documents.length` looked right.
+  const failedDocs = docList.filter((doc) => doc.processingStatus === "failed");
+  if (failedDocs.length > 0) {
+    failures.push(
+      `documents failed to index: ${failedDocs.map((doc) => doc.filename).join(", ")}`
+    );
+  }
 
   const ticketsOut = await call("GET", "/tickets");
   const ticketList = Array.isArray(ticketsOut) ? ticketsOut : ticketsOut.tickets || [];
@@ -746,6 +859,8 @@ async function verify() {
     failures.push(`search failed: ${error.message}`);
   }
 
+  failures.push(...(await verifyCannedQuestions()));
+
   console.log("\nverification:");
   for (const line of checks) console.log(`  - ${line}`);
 
@@ -761,10 +876,9 @@ async function main() {
 
   const existing = await call("GET", "/documents");
   const existingList = Array.isArray(existing) ? existing : existing.documents || [];
-  const existingFilenames = new Set(existingList.map((d) => d.filename));
 
   console.log("\ndocuments:");
-  await uploadDocuments(existingFilenames);
+  await uploadDocuments(existingList);
 
   const existingTickets = await call("GET", "/tickets");
   const ticketList = Array.isArray(existingTickets)

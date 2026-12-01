@@ -225,7 +225,38 @@ export function Login() {
               </button>
             </div>
 
-            <p className="mt-6 font-body text-body-sm leading-relaxed text-outline">
+            <div className="mt-6 rounded border border-outline-variant bg-surface-low p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="primary">Demo workspace</Badge>
+                <span className="font-mono text-[10px] uppercase tracking-wider text-outline">
+                  Shared · synthetic data
+                </span>
+              </div>
+              <p className="mt-2 font-body text-body-sm text-on-surface-variant">
+                Sign in with <code className="font-mono text-on-surface">demo@opspilot.dev</code> /{' '}
+                <code className="font-mono text-on-surface">OpsPilot!Demo2026</code> to open the
+                workspace seeded with a fictional company&apos;s runbooks, tickets and logs.
+              </p>
+              <ul className="mt-2 space-y-1.5 font-body text-[11px] leading-relaxed text-outline">
+                <li>
+                  This is a demo on free tiers, not a place for production work. Do not submit
+                  confidential, customer or personal information — not in uploads, tickets, logs or
+                  questions.
+                </li>
+                <li>
+                  Questions and the evidence they retrieve are sent to Google&apos;s Gemini API on
+                  the free tier, an unpaid service that Google may use to improve its products and
+                  that human reviewers may read.
+                </li>
+                <li>
+                  This shared workspace is public to every visitor and may be reset without notice.
+                  Creating your own organization gives you a separate workspace — still demo
+                  infrastructure, still not private.
+                </li>
+              </ul>
+            </div>
+
+            <p className="mt-4 font-body text-body-sm leading-relaxed text-outline">
               Sessions use a bearer token stored in this browser. Every request is scoped to the
               organization embedded in that token.
             </p>

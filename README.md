@@ -141,27 +141,56 @@ provider that can embed text it has never seen — Ollama by default, or any
 can serve a seeded corpus but cannot ingest one.
 
 Re-running is safe: existing documents, tickets, logs and investigations are
-skipped and action-item statuses are repaired. `--force` re-ingests tickets and
-logs. The script ends with a verification summary — row counts, the operations
-overview and a search that should return hits — and exits non-zero when one of
+skipped and action-item statuses are repaired; a document left in `failed` is
+deleted and uploaded again, because a failed upload has no original left to
+reprocess. `--force` re-ingests tickets and logs. The script ends with a
+verification summary — row counts, the operations overview, a search that should
+return hits, and the six demo questions below — and exits non-zero when one of
 those checks fails, so it can gate CI as well as fill a demo.
+
+The demo offers six canned questions, shown as one-click suggestions in the
+copilot and on the dashboard. All six are answerable from the seeded corpus and
+citations for each are part of the seed's exit code:
+
+1. How do we recover from PostgreSQL connection pool exhaustion?
+2. What is the rollback procedure for a failed deployment?
+3. Why did checkout return 502s after release 2026.11.19-3?
+4. What should we do when the payment gateway times out at peak traffic?
+5. What does a missing ingestion worker heartbeat mean?
+6. Which open tickets need immediate triage?
 
 ## Privacy and data handling
 
-Generation — `/ai/ask`, investigation analysis and follow-up answers — sends the
-question and the evidence excerpts to the configured LLM. The default is the
-**Gemini API free tier**, which Google treats as an "Unpaid Service": it may use
-inputs and outputs to improve its products, and human reviewers may read them.
-Treat a public demo as public: do not paste credentials, customer data or
-production logs into it. Set `LLM_PROVIDER` / `LLM_MODEL` to point generation at a
-provider you are happy with; `/ai/health` reports which one will answer.
+**This is a demo.** It runs on free tiers for evaluation and experimentation, not
+for production work.
 
-Embeddings are separate, and the public demo runs `EMBEDDING_PROVIDER=fixture`:
-search replays vectors recorded from the seeded corpus and six demo questions, so
-no upload is embedded by any provider. A question outside that recorded set fails
-with an explicit error instead of an invented vector. Ingesting a new document
-needs a real embedder (`ollama` or `openai-compatible`), and that backend sees
-every chunk it embeds — see
+- **Do not submit confidential, personal, customer or production information** —
+  not in uploads, tickets, logs, chat messages or questions.
+- Questions and retrieved evidence excerpts are sent to Google's **Gemini API on
+  the free tier**, which Google treats as an *Unpaid Service*: it may use inputs
+  and outputs to improve its products, and human reviewers may read them.
+  Google's applicable data-handling terms apply.
+- The preloaded workspace contains **synthetic** data about a fictional company.
+- Data in the **shared demo workspace is public to every visitor** and may be
+  reset or deleted at any time without notice. Registering your own organization
+  gives you an isolated workspace, which is still demo infrastructure and still
+  not private.
+
+Generation — `/ai/ask`, investigation analysis and follow-up answers — sends the
+question and the evidence excerpts to the configured LLM. Set `LLM_PROVIDER` /
+`LLM_MODEL` to point generation at a provider you are happy with; `/ai/health`
+reports which one will answer.
+
+Embeddings are separate. The demo deployment in `render.yaml` runs
+`EMBEDDING_PROVIDER=gemini`, so a visitor's own question is embedded by Gemini too
+— otherwise the demo could only answer questions recorded in advance. A question
+is embedded once, at search time; an uploaded document is embedded once per
+chunk, and that provider sees every chunk it embeds. `EMBEDDING_PROVIDER=fixture`
+exists for CI and for a deployment that must not call an embedding API: it replays
+vectors recorded from the seeded corpus and the six demo questions, and a
+question outside that recorded set fails with an explicit error instead of an
+invented vector. Ingesting a new document in that mode needs a real embedder
+(`ollama` or `openai-compatible`) — see
 [embedding providers](#embedding-providers) and
 [the deployment notes](docs/deployment.md#41-data-handling-what-leaves-the-deployment).
 

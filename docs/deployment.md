@@ -427,6 +427,24 @@ a check in that summary fails, so CI treats an empty demo as a failure:
 API_URL=https://your-api node scripts/seed-demo.mjs
 ```
 
+The demo offers six canned questions. They are the ones the copilot console and
+the dashboard show as one-click suggestions, the ones
+`apps/api/src/scripts/recordDemoFixtures.ts` records for fixture mode, and the
+ones the seed script asks before it exits 0 — a question that comes back without
+a citation fails the run:
+
+1. How do we recover from PostgreSQL connection pool exhaustion?
+2. What is the rollback procedure for a failed deployment?
+3. Why did checkout return 502s after release 2026.11.19-3?
+4. What should we do when the payment gateway times out at peak traffic?
+5. What does a missing ingestion worker heartbeat mean?
+6. Which open tickets need immediate triage?
+
+Each is answerable from the seeded corpus — six runbooks, 14 tickets, 32 log
+events — which is the constraint on changing them. A question the corpus cannot
+ground answers "No reliable operational context found.", which on a landing page
+reads as a broken demo rather than an honest refusal.
+
 It needs the worker running and an embedding provider that can embed new text —
 in this deployment, `gemini`. The curl steps below are the same sequence by
 hand, kept because they show exactly where those two mistakes bite, and because

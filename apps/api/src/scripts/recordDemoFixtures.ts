@@ -29,14 +29,24 @@ import { fixtureKeyOf } from "../modules/ai/embedding/fixture.provider.js";
 const ORG_NAME = "Northwind Ops (Demo)";
 const BATCH_SIZE = 16;
 
-/** The questions `docs/deployment.md` tells demo visitors to ask. */
+/**
+ * The six questions the demo offers: `docs/deployment.md` §8 lists them, the
+ * copilot console and the dashboard show them as one-click suggestions, and
+ * `scripts/seed-demo.mjs` asks all six before it exits 0.
+ *
+ * Each one is answerable from the seeded corpus, which is the point: a question
+ * the six runbooks, 14 tickets and 32 log events cannot ground answers "No
+ * reliable operational context found." and looks like a broken demo rather than
+ * an honest refusal. Keep this list, the seed script's copy and `apps/web` in
+ * step when the corpus changes.
+ */
 const DEMO_QUESTIONS = [
   "How do we recover from PostgreSQL connection pool exhaustion?",
-  "Why are large uploads failing with 413?",
   "What is the rollback procedure for a failed deployment?",
-  "Why did checkout start failing after release 1.42.0?",
-  "How do I restore the production database from a backup?",
-  "What causes Redis key evictions?",
+  "Why did checkout return 502s after release 2026.11.19-3?",
+  "What should we do when the payment gateway times out at peak traffic?",
+  "What does a missing ingestion worker heartbeat mean?",
+  "Which open tickets need immediate triage?",
 ] as const;
 
 type Fixture = {

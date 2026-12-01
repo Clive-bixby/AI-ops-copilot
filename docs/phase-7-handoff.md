@@ -6,25 +6,59 @@ remains. The plan it implements is `docs/phase-7-audit.md`; the deployment
 manual it produces is `docs/deployment.md`.
 
 - Repository: `github.com/Clive-bixby/AI-ops-copilot`, branch `main`.
-  **Everything below is committed and pushed**; `main` and `origin/main` are
-  level at `83ae46f` (2026-12-01) for everything except the M4.4 preparation
-  described below, which is **uncommitted** on purpose (nothing is committed
-  without being asked).
+  `main` and `origin/main` are level at `d3b1e28` (2026-12-01) for everything
+  except the M4.5 work described below, which is **uncommitted** on purpose
+  (nothing is committed without being asked).
 - Phase 7 covers **M4.1–M4.8** (the milestones in `docs/phase-7-audit.md` §10).
   M4.1 and M4.2 are committed. The `apps/api` image is built and verified
   against the real Neon and Upstash services (**M4.3 preparation**). The Render
   service itself is **not created**. **M4.4** has been prepared (the web build
   is verified against the Render API origin and the Pages settings are in
-  `docs/deployment.md` §6) but the Pages project is **not created**; M4.5–M4.8
-  have not started.
-- Last verification: `cd apps/api && npm test` → **348/348 pass**;
-  `npm run typecheck` → exit 0; `cd apps/web && npm test` → pass;
-  `VITE_API_URL=http://localhost:3210 npm run build` → exit 0, emits `_headers`.
-  M4.4 preparation: `VITE_API_URL=https://opspilot-api.onrender.com npm run
-  build` → exit 0, `dist/_headers` `connect-src` carries that origin and one
-  `sha256-` hash, `dist/_redirects` present; **nothing served from Cloudflare
-  yet**.
+  `docs/deployment.md` §6) but the Pages project is **  not created**; M4.5
+  has been done against the seeded database (uncommitted); M4.6–M4.8 have not
+  started.
+- Last verification (M4.5): the demo organization `Northwind Ops (Demo)` is
+  seeded on the Neon production branch from the running stack — 6/6 documents
+  `processed`, 14 tickets, 32 log events, 3 investigations, all six canned
+  questions answered with 1–7 citations. `cd apps/api && npm test` → **348/348**;
+  `npm run typecheck` → exit 0; `cd apps/web && npm test` → 17/17;
+  `VITE_API_URL=https://opspilot-api.onrender.com npm run build` → exit 0.
 - Nothing is committed or pushed without being asked.
+
+## What M4.5 changed (uncommitted)
+
+| File | Change |
+|---|---|
+| `scripts/seed-demo.mjs` | Six-question gate (`verifyCannedQuestions`, `POST /ai/ask`, needs ≥1 citation and a non-empty answer); retries a 503 upload once after deleting the half-stored row; replaces `failed` documents; fails verification when any document ends `failed`; warns when a ticket got no ingestion job |
+| `apps/api/src/scripts/recordDemoFixtures.ts` | `DEMO_QUESTIONS` replaced with the six the corpus can ground |
+| `apps/api/src/scripts/recordDemoFixtures.test.ts` | Same list, so the fixture/drift test pins the new questions |
+| `apps/api/src/evaluation/embeddingFixtures.json` | +4 vectors (3 questions + 1 chunk) recorded with `ollama` / `nomic-embed-text`, the fixture's own model — never gemini, which would mix vector spaces |
+| `apps/web/src/pages/Copilot.tsx`, `Dashboard.tsx` | The six questions replace the four/four unproven suggestions |
+| `apps/web/src/pages/Login.tsx` | Demo notice: seeded credentials, "not for production work", Gemini free-tier disclosure, shared workspace warning |
+| `README.md`, `docs/deployment.md` §8 | The §12.5 privacy disclosure; the six questions; the seed's repair and gate behaviour; corrected the claim that the public demo runs `fixture` (it runs `gemini`, per `render.yaml`) |
+
+**Two real defects the first seed run exposed.** Two uploads answered `503
+Document was stored but could not be queued for indexing` — Upstash did not
+answer within 1500 ms on a cold connection — and the script still exited 0,
+because verification only counted rows. Both runbooks were missing from the
+corpus (`postgres-capacity-and-pgvector.md`,
+`access-control-and-onboarding.md`) while `documents: 6` looked correct. The
+script now retries once, deletes the orphaned row before retrying, replaces
+terminal `failed` documents on a re-run, and fails when any document is
+`failed`. Re-run: 6/6 `processed`.
+
+**Open finding, needs a decision.** The vector arm returns nothing for a
+paraphrased question even when the corpus answers it: "How much replication lag
+should we expect on the read replica…" cited one keyword chunk and the model
+replied "No reliable operational context found.", while "Read replicas lag by
+up to 400 ms under normal load." returns two vector hits at 0.736 and 0.666. All
+42 chunk vectors are `gemini-embedding-001` / 768 — no model mismatch — and
+related chunks score 0.754, so the space is healthy; the floor is 0.65
+(`retrieval.service` `DEFAULT_MIN_SIMILARITY`) and every canned question is in
+the `low` confidence band (medium needs best ≥ 0.78 **and** average ≥ 0.75).
+Lowering the floor is a retrieval-behaviour change, and `getRAGMinSimilarity()`
+clamps to `Math.max(configured, DEFAULT)`, so the ask path cannot be tuned by
+environment variable at all. Not changed without the user.
 
 ## Commits (pushed)
 
@@ -37,6 +71,7 @@ manual it produces is `docs/deployment.md`.
 | `86d94d5` | M4.3 — verify the database's certificate with a CA shipped in the image |
 | `5cabd00` | Rewrite this handoff to the pushed state |
 | `83ae46f` | Pin the Render service to Ohio (`us-east-2`), the same region as Neon |
+| `d3b1e28` | M4.4 — prepare the Pages build (`apps/web/.nvmrc`, the Pages settings table, the CORS-origin rule) |
 
 ## What M4.3 changed (this commit)
 
@@ -202,7 +237,7 @@ plan's 512 MB, and retrieval quality (the M4.2 search hit was a smoke test).
 |---|---|---|
 | **M4.3 — API deploy** | Create `opspilot-api` on Render from `render.yaml`; enter `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `GEMINI_API_KEY` as `sync: false` secrets and `CORS_ORIGINS` = the Pages origin; `/health` probe | image verified, service **not created** |
 | **M4.4 — Web deploy** | Cloudflare Pages from `apps/web/dist`; `VITE_API_URL` is baked in at **build time**; then CORS preflight from the Pages origin, SPA deep link, CSP header with the `sha256-` script hash | web build verified for the Render API origin; Pages project **not created** (settings in `docs/deployment.md` §6) |
-| **M4.5 — Demo data** | `scripts/seed-demo.mjs`, six canned questions with citations, one live visitor question; landing copy including the privacy disclosure | not started |
+| **M4.5 — Demo data** | `scripts/seed-demo.mjs`, six canned questions with citations, one live visitor question; landing copy including the privacy disclosure | **done against the Neon production branch**: seeded, all six questions cited, disclosure in README + login page. One open decision — a paraphrased visitor question can fall under the 0.65 similarity floor and be refused |
 | **M4.6 — M5 smoke matrix** | ~15 cases recorded performed/not-performed (auth, dashboard, ingestion, retrieval, ask, investigation, evidence, follow-up, action item, comment, logout, plus 401/403/429/provider-down/empty/cold-start); tenant isolation re-proven on the deployed instance with two orgs | not started |
 | **M4.7 — M6 browser E2E** | One Playwright spec + CI job asserting the CSP header and the post-login dashboard; needs a push to `main` | not started |
 | **M4.8 — M7/M8 docs** | README refresh (live URL, real metrics, screenshots, assumptions), `docs/portfolio-demo.md`, `docs/phase-7-report.md`, 3–5 min walkthrough | not started |

@@ -21,11 +21,11 @@ const RECORDER_PATH = new URL("./recordDemoFixtures.ts", import.meta.url);
  */
 const DEMO_QUESTIONS = [
   "How do we recover from PostgreSQL connection pool exhaustion?",
-  "Why are large uploads failing with 413?",
   "What is the rollback procedure for a failed deployment?",
-  "Why did checkout start failing after release 1.42.0?",
-  "How do I restore the production database from a backup?",
-  "What causes Redis key evictions?",
+  "Why did checkout return 502s after release 2026.11.19-3?",
+  "What should we do when the payment gateway times out at peak traffic?",
+  "What does a missing ingestion worker heartbeat mean?",
+  "Which open tickets need immediate triage?",
 ];
 
 type Fixture = {

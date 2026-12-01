@@ -24,11 +24,19 @@ interface ChatMessage {
   failed?: boolean;
 }
 
+/**
+ * The six questions the seeded demo workspace can answer, verified with
+ * citations by `scripts/seed-demo.mjs` and recorded for fixture mode in
+ * `apps/api/src/scripts/recordDemoFixtures.ts`. Anything outside this set is
+ * still answerable — it just has not been proven against the demo corpus.
+ */
 const SUGGESTIONS = [
-  'Summarize the most recent error logs and their likely cause.',
-  'Which open tickets need immediate triage, and why?',
-  'What runbook steps exist for database connection pool exhaustion?',
-  'Draft an incident summary grounded in the indexed post-mortems.',
+  'How do we recover from PostgreSQL connection pool exhaustion?',
+  'What is the rollback procedure for a failed deployment?',
+  'Why did checkout return 502s after release 2026.11.19-3?',
+  'What should we do when the payment gateway times out at peak traffic?',
+  'What does a missing ingestion worker heartbeat mean?',
+  'Which open tickets need immediate triage?',
 ];
 
 export function Copilot() {

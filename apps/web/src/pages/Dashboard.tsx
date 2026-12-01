@@ -639,9 +639,9 @@ export function Dashboard() {
             </p>
             <div className="mt-2 space-y-1.5">
               {[
-                'Summarize the most recent error logs and their likely cause.',
-                'Which open tickets need immediate triage, and why?',
-                'What runbooks cover database connection pool exhaustion?',
+                'Why did checkout return 502s after release 2026.11.19-3?',
+                'Which open tickets need immediate triage?',
+                'How do we recover from PostgreSQL connection pool exhaustion?',
               ].map((prompt) => (
                 <button
                   key={prompt}
