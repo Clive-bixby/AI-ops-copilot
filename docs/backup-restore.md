@@ -105,11 +105,12 @@ provider's feature is the thing that failed.
 
 ## 5. Schedule and retention
 
-At minimum: before every migration, and nightly. Keep seven daily dumps and one
-per month, off the database host. A dump on the same disk as the database is not
-a backup. Rotation is deliberately not automated here: where the copy goes is a
-decision about your provider and your data, and a script that guesses is worse
-than a documented step you perform.
+At minimum: before every migration, and nightly. `.github/workflows/backup.yml`
+keeps **14 daily encrypted artefacts** in GitHub Actions, which is off the
+database host (§7). A dump on the same disk as the database is not a backup. A
+monthly copy on separate storage is still worth taking by hand; nothing here
+automates that, and a script that guesses a destination is worse than a
+documented step you perform.
 
 ## 6. The drill, as executed
 
@@ -155,4 +156,102 @@ was exercised too: pointing the verifier at the populated source database exits
 
 The containers were removed afterwards. This drill is the only evidence that the
 procedure works, and re-running it after a schema change is cheaper than
-discovering the first problem during an incident.
+discovering the first problem during an incident. §7 is the same drill as a CI
+job, so it no longer depends on someone remembering to run it.
+
+## 7. The encrypted backup workflow
+
+`.github/workflows/backup.yml` runs by **manual dispatch only**. There is no
+`schedule:` block, deliberately: a nightly job that writes to a destination
+nobody has reviewed is not a backup policy. Enabling it is a one-line change,
+listed in §7.3.
+
+Two jobs, one input:
+
+| Input | Job | What it touches |
+|---|---|---|
+| `drill` (default) | `drill` | a throwaway `pgvector/pgvector:pg16` service container — no secret |
+| `production` | `backup` | `secrets.DATABASE_URL_UNPOOLED`, encrypted with `secrets.BACKUP_AGE_RECIPIENT` |
+
+### 7.1 The drill
+
+`drill` proves the whole pipeline without a secret and without production data:
+
+1. install `postgresql-client` and `age` (the scripts then use the local engine,
+   not Docker),
+2. migrate the service container's database (`npm run db:migrate`),
+3. insert one organization, user, document and 768-dimension chunk — a migrated
+   but empty schema cannot answer the questions the drill asks,
+4. `scripts/db-backup.mjs` dumps it and self-verifies the dump,
+5. `age-keygen` makes a **throwaway** identity in `$RUNNER_TEMP`, outside the
+   workspace, so it cannot be uploaded,
+6. the plaintext dump is deleted, and the job fails if `pg_restore --list` can
+   still read the artefact — that would mean it was never encrypted,
+7. only the `.age` file is uploaded, as `opspilot-backup-drill-<run id>`,
+8. the artefact is decrypted with the throwaway identity, restored into a second
+   empty database, and `scripts/db-restore-verify.mjs --compare` requires the row
+   counts to match and a pgvector distance query to return `0`.
+
+The dump is encrypted before it is written anywhere durable, so a failed run
+leaves nothing readable behind: the plaintext exists only inside the job's
+workspace for the seconds between `pg_dump` and `age`.
+
+### 7.2 The production path
+
+`backup` is the job a schedule would run:
+
+- `pg_dump` over the **direct** (unpooled) connection — Neon's pooled endpoint
+  cannot serve `pg_dump`, the same rule migrations follow,
+- `age -r "$BACKUP_AGE_RECIPIENT"`, so the private key never exists in Actions
+  and never leaves the machine that generated it,
+- file name `opspilot-backup-<UTC stamp>-<run id>.dump.age`, a fresh name every
+  run: an artefact is never overwritten, so a bad night cannot take the last
+  known-good dump with it,
+- `retention-days: 14`, the `.age` file only, `if-no-files-found: error`,
+- no `set -x`, and the dump is never printed. `db-backup.mjs` prints a redacted
+  database name, not the connection string.
+
+**It has not been run.** The repository has no secrets and no production
+credential has been touched. Its first run needs two repository secrets:
+
+| Secret | Value |
+|---|---|
+| `BACKUP_AGE_RECIPIENT` | the **public** key (`age1…`) of a keypair you generate and keep offline |
+| `DATABASE_URL_UNPOOLED` | the direct connection string for the production branch |
+
+```bash
+age-keygen -o ~/opspilot-backup-identity.txt   # prints "# public key: age1…"
+gh secret set BACKUP_AGE_RECIPIENT             # paste the public key
+gh secret set DATABASE_URL_UNPOOLED            # paste the direct URL
+```
+
+The identity file is the only thing that can decrypt a backup. Keep two copies,
+offline. It does not belong in this repository, in Actions, or in a chat.
+
+### 7.3 Enabling the nightly run, later
+
+Dispatch the production job by hand once first, so the first scheduled run is not
+also the first run of that job. Then add:
+
+```yaml
+on:
+  schedule:
+    - cron: "17 3 * * *"   # 03:17 UTC daily
+```
+
+`workflow_dispatch` stays useful after that: it is how an out-of-band copy is
+taken before a migration.
+
+### 7.4 Restoring a production artefact
+
+```bash
+gh run download <run-id> --name opspilot-backup-<run-id>
+age --decrypt --identity ~/opspilot-backup-identity.txt \
+  --output opspilot.dump opspilot-backup-<UTC stamp>-<run id>.dump.age
+node scripts/db-restore-verify.mjs --dump opspilot.dump \
+  --url 'postgres://…/opspilot_restore'
+```
+
+A dump has to exist as a file to be restored, so it does on whichever machine you
+decrypt on. Delete it afterwards; the artefact in Actions stays encrypted, and
+the identity that could read it is not on that machine unless you put it there.

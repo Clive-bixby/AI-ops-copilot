@@ -272,7 +272,7 @@ Browser
                         │  • strict CSP via _headers (hash-pinned)     │
                         │  • unmetered static bandwidth                │
                         └───────────────┬──────────────────────────────┘
-                                        │  fetch https://opspilot-api.onrender.com
+                                        │  fetch https://opspilot-api-7sw4.onrender.com
                                         │  CORS: exact Pages origin
                         ┌───────────────▼──────────────────────────────┐
                         │ Render Free Web Service (one Docker image)   │
@@ -364,7 +364,7 @@ whole picture before saying yes.
 
 | Question | Decision | Why |
 |---|---|---|
-| Frontend host | **Cloudflare Pages**, root `apps/web`, build `npm ci && npm run build`, output `dist`, env `VITE_API_URL=https://opspilot-api.onrender.com` | Only free host that serves a real CSP header via `_headers`; unlimited requests; `_redirects` already in the repo |
+| Frontend host | **Cloudflare Pages**, root `apps/web`, build `npm ci && npm run build`, output `dist`, env `VITE_API_URL=https://opspilot-api-7sw4.onrender.com` | Only free host that serves a real CSP header via `_headers`; unlimited requests; `_redirects` already in the repo |
 | API + worker host | **Render free web service**, Docker, `apps/api` context, start `sh -c "node --import tsx src/scripts/migrate.ts && node run-all.mjs"` | One container keeps the upload hand-off working; migration-as-start avoids the paid pre-deploy hook (B1); advisory lock makes reruns safe |
 | Postgres | **Neon Free**, `DATABASE_URL` = pooled string, `DATABASE_SSL_CA` set | pgvector supported, permanent, scale-to-zero, no card |
 | Redis | **Redis Cloud Essentials 30 MB**, `REDIS_URL=rediss://…` | No command cap; BullMQ idle chatter is free of quota risk (§3.4) |
@@ -610,11 +610,11 @@ Design agreed for the backup milestone, with the constraints from the review:
 
 ### 12.3 What `seed-demo.mjs --force` actually does (§6.3 called it "idempotent")
 
-Audited line by line. **The script deletes nothing at all:** it issues no `DELETE`, no
-`TRUNCATE`, no cascade — only `GET`, `POST` and `PATCH`. It signs in (or registers) one
-account, reads the organization id from that token's claim, and sends it as
-`x-organization-id` on every request; the server scopes every query to the caller's
-membership, so the script has no way to name, reach or remove another organization's rows.
+Audited line by line. **Correction to an earlier revision of this section:** the script
+**does** delete rows. It issues `DELETE /documents/:id` in `uploadOne()`'s 503 retry and
+when `uploadDocuments()` replaces a document that ended `failed`. Both delete a document
+the script itself uploaded moments earlier; nothing else is removed, and there is no
+`TRUNCATE` or org-scoped delete: the org id comes from the script's own token, not from input.
 
 `--force` only bypasses the "tickets already present, skipping" branch. Concretely, a
 second run:

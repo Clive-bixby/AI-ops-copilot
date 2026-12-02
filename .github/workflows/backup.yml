@@ -1,0 +1,203 @@
+name: Backup
+
+# Encrypted logical backups (docs/backup-restore.md §7).
+#
+# Manual dispatch only. There is deliberately no `schedule:` block: a nightly
+# job that writes somewhere nobody has reviewed is not a backup policy, and the
+# production path has never been run here -- the repository has no secrets yet.
+# Enabling the night run is one trigger plus one hand-run (docs §7.3).
+#
+# Neither job ever writes a plaintext dump anywhere durable: `pg_dump` goes
+# straight into `age`, the plaintext is deleted in the same step, and only the
+# `.age` file is uploaded.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "drill = throwaway database in this job; production = the deployed database"
+        type: choice
+        options:
+          - drill
+          - production
+        default: drill
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    name: Restore drill (throwaway database)
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'drill'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ops
+          POSTGRES_PASSWORD: ops
+          POSTGRES_DB: opspilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ops -d opspilot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://ops:ops@127.0.0.1:5432/opspilot
+      RESTORE_URL: postgres://ops:ops@127.0.0.1:5432/opspilot_restore
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      # With the client tools on PATH, `scripts/pg-cli.mjs` uses them directly
+      # instead of running the same commands in a container, so the job tests
+      # the engine a laptop or a server would use.
+      - name: Install the Postgres client tools and age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client age
+          pg_dump --version
+          psql --version
+          age --version
+      - name: Migrate the throwaway database
+        working-directory: apps/api
+        run: |
+          npm ci --no-audit --no-fund
+          npm run db:migrate
+      # A migrated-but-empty schema cannot answer the questions the drill asks:
+      # pg_restore needs objects to list, and the verifier runs a real pgvector
+      # distance query over a stored 768-dimension vector.
+      - name: Add rows to dump
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO organizations (name) VALUES ('Backup drill');
+          INSERT INTO users (email, password_hash) VALUES ('drill@example.test', 'not-a-real-hash');
+          INSERT INTO memberships (user_id, organization_id, role)
+            SELECT u.id, o.id, 'owner' FROM users u, organizations o;
+          INSERT INTO documents (organization_id, filename, content, processing_status)
+            SELECT id, 'drill-runbook.md', 'The backup drill corpus.', 'processed' FROM organizations;
+          INSERT INTO source_chunks
+            (organization_id, source_type, source_id, chunk_index, content,
+             embedding, embedding_model, embedding_dimensions, chunk_hash)
+            SELECT o.id, 'document', d.id, 0, 'The backup drill corpus.',
+                   -- text -> vector is the documented cast; no array cast to trust.
+                   ('[' || array_to_string(array_fill('0.036084'::text, ARRAY[768]), ',') || ']')::vector,
+                   'backup-drill', 768, md5('The backup drill corpus.')
+            FROM organizations o JOIN documents d ON d.organization_id = o.id;
+          SQL
+      - name: Dump and encrypt
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+
+          # The dump self-verifies: non-empty, and `pg_restore --list` reports at
+          # least ten objects. It prints a redacted URL, never the connection string.
+          node scripts/db-backup.mjs --url "$DATABASE_URL" --out artifacts/drill.dump
+
+          # A throwaway identity, in RUNNER_TEMP so it can never be uploaded.
+          IDENTITY="$RUNNER_TEMP/drill-identity.txt"
+          RECIPIENT=$(age-keygen -o "$IDENTITY" 2>&1 | sed -n 's/^# public key: //p')
+          test -n "$RECIPIENT"
+          age --encrypt --recipient "$RECIPIENT" --output artifacts/drill.dump.age artifacts/drill.dump
+
+          # The plaintext exists only for these seconds. If it is gone and the
+          # artefact is unreadable by pg_restore, it really was encrypted.
+          rm -f artifacts/drill.dump
+          # A missing `pg_restore` also fails, and that must not read as "encrypted".
+          command -v pg_restore > /dev/null
+          if pg_restore --list artifacts/drill.dump.age > /dev/null 2>&1; then
+            echo "the artefact is readable as a dump: it was not encrypted"
+            exit 1
+          fi
+      - name: Upload the encrypted artefact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: opspilot-backup-drill-${{ github.run_id }}
+          path: artifacts/*.age
+          retention-days: 14
+          if-no-files-found: error
+      # Downloading the artefact again would only prove the upload; the restore
+      # is the claim that matters. The file is the one that was uploaded.
+      - name: Decrypt and restore into an empty database
+        run: |
+          set -euo pipefail
+
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE opspilot_restore'
+          age --decrypt --identity "$RUNNER_TEMP/drill-identity.txt" \
+            --output artifacts/drill.dump artifacts/drill.dump.age
+
+          # --compare is what turns "the restore exited 0" into evidence: the row
+          # counts must match the source, and a pgvector distance query must run.
+          node scripts/db-restore-verify.mjs \
+            --dump artifacts/drill.dump --url "$RESTORE_URL" --compare "$DATABASE_URL"
+      - name: Remove the decrypted dump
+        if: always()
+        run: rm -f artifacts/drill.dump
+
+  backup:
+    name: Nightly backup (production database)
+    # Only when chosen explicitly, or when the schedule in docs/backup-restore.md
+    # §7.3 is enabled. Stage 1 stops at the drill: this job has never been run
+    # and no schedule exists.
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The direct, unpooled connection: `pg_dump` cannot run through PgBouncer,
+      # the same rule migrations follow (docs/phase-7-audit.md §12.1).
+      DATABASE_URL: ${{ secrets.DATABASE_URL_UNPOOLED }}
+      BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Require the backup configuration
+        run: |
+          # Names only. Never print the values, and never `set -x` in this job.
+          if [ -z "${DATABASE_URL}" ]; then
+            echo "DATABASE_URL_UNPOOLED is not set. See docs/backup-restore.md §7.2."
+            exit 1
+          fi
+          if [ -z "${BACKUP_AGE_RECIPIENT}" ]; then
+            echo "BACKUP_AGE_RECIPIENT is not set. See docs/backup-restore.md §7.2."
+            exit 1
+          fi
+      - name: Install the Postgres client tools and age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client age
+      - name: Dump and encrypt
+        run: |
+          set -euo pipefail
+
+          # A fresh name every run: an artefact is never overwritten, so a bad
+          # night cannot take the last known-good dump with it.
+          STAMP=$(date -u +%Y-%m-%dT%H-%M-%SZ)
+          BASE="artifacts/opspilot-backup-${STAMP}-${GITHUB_RUN_ID}"
+          mkdir -p artifacts
+
+          node scripts/db-backup.mjs --out "${BASE}.dump"
+          age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" \
+            --output "${BASE}.dump.age" "${BASE}.dump"
+          rm -f "${BASE}.dump"
+
+          # A missing `pg_restore` also fails, and that must not read as "encrypted".
+          command -v pg_restore > /dev/null
+          if pg_restore --list "${BASE}.dump.age" > /dev/null 2>&1; then
+            echo "the artefact is readable as a dump: it was not encrypted"
+            exit 1
+          fi
+      - name: Upload the encrypted artefact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: opspilot-backup-${{ github.run_id }}
+          path: artifacts/*.age
+          retention-days: 14
+          if-no-files-found: error

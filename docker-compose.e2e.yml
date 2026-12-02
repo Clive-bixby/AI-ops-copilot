@@ -1,16 +1,24 @@
-# Overlay that makes the single-container stack ingestion-complete for the
-# end-to-end check.
+# Overlay that makes the single-container stack complete for the end-to-end
+# check: it can embed and it can answer.
 #
 # The stack in `docker-compose.single.yml` is the real deployment topology. What
-# it cannot do on a CI runner is embed: the default provider is a local Ollama,
-# and the fixture provider can only replay texts that were recorded ahead of
-# time. The E2E uploads a new file, so this overlay adds a stub that speaks the
-# OpenAI embeddings API -- the same interface a hosted provider uses -- and points
-# `EMBEDDING_PROVIDER` at it. Nothing else changes.
+# it cannot do on a CI runner is call a hosted model: the default embedding
+# provider is a local Ollama, and the generation provider is Gemini, whose key is
+# empty in CI. The E2E uploads a new file and the demo seed asks the six canned
+# questions, so this overlay adds two stubs that speak the OpenAI API -- the same
+# interface a hosted provider uses -- and points the app at them:
+#
+#   embed-stub  `EMBEDDING_PROVIDER=openai-compatible`, for ingestion and search
+#   llm-stub    `LLM_PROVIDER=openai-compatible`, for `/ai/ask` and analysis
+#
+# Neither stub weakens a check. The seed's verification stays strict: retrieval,
+# the similarity floor, citation assembly and the answer contract all run for
+# real, and only the model's wording is fixed. The stubs say so in their replies.
 #
 #   JWT_SECRET=$(openssl rand -hex 32) \
 #     docker compose -f docker-compose.single.yml -f docker-compose.e2e.yml up -d --build
 #   node apps/api/e2e/smoke.mjs
+#   node scripts/seed-demo.mjs
 #   docker compose -f docker-compose.single.yml -f docker-compose.e2e.yml down -v
 #
 # This file is for tests only. Do not add it to a deployment.
@@ -34,6 +42,24 @@ services:
       retries: 20
     restart: "no"
 
+  llm-stub:
+    image: node:22-bookworm-slim
+    command: ["node", "/e2e/llm-stub.mjs"]
+    volumes:
+      - ./apps/api/e2e:/e2e:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: "no"
+
   app:
     environment:
       EMBEDDING_PROVIDER: openai-compatible
@@ -41,6 +67,12 @@ services:
       EMBEDDING_MODEL: e2e-stub
       EMBEDDING_DIMENSIONS: "768"
       EMBEDDING_API_KEY: ""
+      LLM_PROVIDER: openai-compatible
+      LLM_BASE_URL: http://llm-stub:8080/v1
+      LLM_MODEL: e2e-stub
+      LLM_API_KEY: ""
     depends_on:
       embed-stub:
+        condition: service_healthy
+      llm-stub:
         condition: service_healthy
