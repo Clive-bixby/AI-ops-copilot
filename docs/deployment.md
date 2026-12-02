@@ -145,6 +145,8 @@ the values that matter:
 | `DB_POOL_MAX` | no | `5` on a 512 MB host | Neon caps connections; a smaller pool is safer |
 | `DB_STATEMENT_TIMEOUT_MS` | no | leave the default | Not sent on a pooled connection: Neon's pooler rejects the startup parameter (`08P01`). A transaction-mode pooler cannot enforce a session GUC either, so the ceiling applies to direct and self-hosted connections only |
 | `INGESTION_CONCURRENCY` | no | `1` on a 512 MB host | Each concurrent job holds a parse + embed in memory |
+| `AI_DAILY_BUDGET` | no | `300` | Project-wide ceiling on generation requests per UTC day: `/ai/ask`, investigation analysis and follow-ups. The free tier allows 500/day, so the default leaves room for the deploy seed, retries and the last visitor of the day — §4.3 |
+| `AI_EMBEDDING_DAILY_BUDGET` | no | `700` | The same ceiling for embedding requests: ingestion batches, the query embedding on every `/ai/ask` and `/ai/search`, the dev test routes. The free tier allows ~1000/day |
 
 `PORT` defaults to 3000. The web build needs `VITE_API_URL` **at build time** —
 it is inlined by Vite, so changing the API URL means rebuilding the web image.
@@ -210,6 +212,66 @@ encrypted but unverified), or retrieval quality — the single search hit was a
 smoke test of the round trip, not a measurement. The CA gap is closed since: the
 image ships ISRG Root X1 and the container connected with verification on and no
 `db.tls_without_ca` (M4.3).
+
+### 4.3 The daily AI budget, and the 429 it returns
+
+Both quotas are per **project**, not per IP: one Gemini key serves generation and
+embeddings, and the free tier's ceiling is per day per key. A per-IP limiter
+cannot bound that — its counter lives in one process, and a deployment is one
+process that can be restarted. `ai_budget_daily` (migration `0011`) therefore
+holds one row per UTC day with `generation_count` and `embedding_count`, and a
+single statement both decides and increments, so two concurrent requests cannot
+both read "299 of 300" and both proceed.
+
+The two variables above are the only knobs. They are read per request, so
+changing one is a variable change and a restart, not a deploy.
+
+| Charged where | What it covers |
+|---|---|
+| `chargeBudget("generation")` before retrieval in `answerQuestion` | every `/ai/ask` question, one charge each, before the query embedding is spent |
+| `chargeBudget("generation")` in `generateJsonResponse` | investigation analysis and follow-up questions |
+| `chargeBudget("embedding")` in `generateEmbeddings` | ingestion batches, the query embedding on `/ai/ask` and `/ai/search`, the dev test routes |
+| `assertBudgetAvailable("embedding")` before hashing in the upload route | refuses an upload that would only fail in the background; a peek, so it counts nothing |
+
+An exhausted budget is a **429**, not a provider error: the provider did nothing
+wrong, and `502` would send an operator looking for an outage.
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 35913
+Content-Type: application/json
+```
+
+```json
+{
+  "error": "The daily AI generation budget is spent (300 of 300 used since 00:00 UTC). It resets at 2026-12-03T00:00:00.000Z.",
+  "budget": {
+    "kind": "generation",
+    "used": 300,
+    "limit": 300,
+    "resetAt": "2026-12-03T00:00:00.000Z"
+  },
+  "requestId": "6f1c…"
+}
+```
+
+`Retry-After` is whole seconds until the counters reset, at the next midnight
+UTC. That is deliberately early: the provider resets at midnight Pacific, so the
+budget cannot outlive the quota it protects, even across a daylight-saving
+change. `requestId` is present when the process assigned one, as on every other
+error. Neither the message nor the body names the API key or the provider host.
+
+The counters are never decremented — a timeout, a malformed response or a retry
+still spends the provider's quota, so refunding would make the budget lie. The
+per-IP limiters are unchanged and still apply first. Two failure modes are
+closed on purpose: a limit of `0` or less refuses every request instead of
+silently allowing them, and a database error propagates, so an unreachable
+counter refuses the provider call rather than permitting it.
+
+An ingestion job that meets a spent budget is not failed: it returns to `queued`
+with its attempt refunded, logs `ingestion.job_deferred_budget`, and BullMQ's
+backoff retries it after the reset. The document is worth indexing tomorrow; a
+failed job and a wasted upload are not.
 
 ---
 
