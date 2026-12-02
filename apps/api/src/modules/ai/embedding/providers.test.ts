@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { setBudgetStoreForTests } from "../aiBudget.service.js";
+import { inMemoryBudgetStore } from "../../../test/budgetTestStore.js";
 import {
   createEmbeddingProvider,
   fixtureKeyOf,
@@ -18,6 +20,12 @@ import {
   EmbeddingConnectionError,
   EmbeddingModelError,
 } from "./errors.js";
+
+// The embedding facade charges the project-wide daily AI budget before calling a
+// provider. These are unit tests of the providers themselves and have no
+// database, so the counter is given somewhere to count for this file only. It
+// still counts and can still refuse; nothing here turns it off.
+setBudgetStoreForTests(inMemoryBudgetStore());
 
 function settings(overrides: Partial<EmbeddingSettings> = {}): EmbeddingSettings {
   return {

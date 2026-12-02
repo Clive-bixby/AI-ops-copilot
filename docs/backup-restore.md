@@ -257,3 +257,42 @@ node scripts/db-restore-verify.mjs --dump opspilot.dump \
 A dump has to exist as a file to be restored, so it does on whichever machine you
 decrypt on. Delete it afterwards; the artefact in Actions stays encrypted, and
 the identity that could read it is not on that machine unless you put it there.
+
+### 7.5 The drill, as executed in CI (2026-12-02)
+
+Run `46868300178` on `main`, dispatched by hand — the job the schedule would
+run, against the throwaway container. Every step passed, and this is what it
+reported:
+
+```
+pg_dump (PostgreSQL) 16.16 (Ubuntu 16.16-1.pgdg24.04+1)
+{"message":"db.backup.started","engine":"local","target":"…/artifacts/drill.dump","database":"opspilot"}
+{"message":"db.backup.verified","bytes":84507,"objects":177}
+
+artifact opspilot-backup-drill-46868300178   84895 bytes   expired=false
+
+{"message":"db.restore.verified","engine":"local","schemaMigrations":10,
+ "vectorExtension":"0.8.7","distanceQuery":"ok",
+ "counts":{"schema_migrations":10,"organizations":1,"users":1,"documents":1,
+           "source_chunks":1,"investigations":0,"ingestion_jobs":0},
+ "comparedWith":"opspilot","countsMatch":true}
+```
+
+The artefact is the larger of the two, 84 895 bytes against the dump's 84 507:
+the `age` header and envelope are added on top of the archive. The job asserts
+that `pg_restore --list` **cannot** read the uploaded file, which is the evidence
+that what left the runner was encrypted. The restore ran from the
+decrypted copy into an empty database and matched the source row for row.
+
+Three failures had to be fixed before this run, and each is recorded here because
+each would have been discovered during an incident otherwise:
+
+| Symptom | Cause |
+|---|---|
+| `documents_processed_at_check` | the drill's own document row was `processed` without `processed_at` |
+| exit 1 with no message | `age-keygen` prints `Public key: age1…` to stderr; the `# public key:` line only exists inside the key file, so the recipient was empty |
+| `unrecognized configuration parameter "transaction_timeout"` | the runner's `pg_dump` was 17 against a 16 server; the archive carried a `SET` the server rejects, and `pg_restore` exited 1 on a restore that had otherwise completed |
+
+The last one is why both jobs install `postgresql-client-16` on `ubuntu-24.04`:
+a client newer than the server produces an artefact that is silently
+un-restorable, which is worse than a failed dump.

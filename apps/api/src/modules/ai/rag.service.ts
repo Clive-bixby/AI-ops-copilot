@@ -4,6 +4,7 @@ import {
   LlmTimeoutError,
 } from "./llm/errors.js";
 import { getLlmProvider } from "./llm/index.js";
+import { chargeBudget } from "./aiBudget.service.js";
 
 import { estimateTokens } from "./chunk.service.js";
 import {
@@ -623,6 +624,12 @@ export async function answerQuestion(
 ): Promise<RAGAnswerResponse> {
   const startedAt = nowMs();
   const trimmedQuestion = validateRAGQuestion(question);
+
+  // Charged before retrieval. The question is the expensive request (one query
+  // embedding plus one generation); spending the embedding first would let an
+  // exhausted generation budget keep costing quota, and the visitor deserves
+  // the 429 before any work is done.
+  await chargeBudget("generation");
   const orgId = validateOrganizationId(organizationId);
   const queryType = classifyQuery(trimmedQuestion);
   const topK = getTopKForQueryType(queryType);

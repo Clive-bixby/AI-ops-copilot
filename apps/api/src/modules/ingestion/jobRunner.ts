@@ -1,4 +1,5 @@
 import { pool } from "../../core/db.js";
+import { AIBudgetExceededError } from "../ai/aiBudget.service.js";
 import { logger } from "../../core/logger.js";
 import { indexDocument } from "./documentIngest.service.js";
 import { indexLogGroups } from "./logGroup.service.js";
@@ -91,6 +92,38 @@ export async function runIngestionJob(
       sourceId,
     });
   } catch (error) {
+    // A spent daily budget is not this job's fault and is not final: the
+    // document is still worth indexing tomorrow. The attempt is refunded and
+    // the job goes back to `queued`, so BullMQ's own backoff delays the retry
+    // instead of the job burning its attempts in a tight loop. If the queue has
+    // no delivery left, the row stays `queued` with this reason and the document
+    // carries it too, which is what the reprocess action looks at.
+    if (error instanceof AIBudgetExceededError) {
+      await pool.query(
+        `
+        UPDATE ingestion_jobs
+        SET status = 'queued',
+            attempts = GREATEST(attempts - 1, 0),
+            last_error = $3,
+            started_at = NULL,
+            updated_at = NOW()
+        WHERE id = $1 AND organization_id = $2 AND status = 'running'
+        `,
+        [jobId, organizationId, error.message]
+      );
+
+      logger.warn("ingestion.job_deferred_budget", {
+        jobId,
+        organizationId,
+        sourceType,
+        sourceId,
+        kind: error.kind,
+        resetAt: error.resetAt.toISOString(),
+      });
+
+      throw error;
+    }
+
     const message =
       error instanceof Error ? error.message : "Ingestion job failed";
 

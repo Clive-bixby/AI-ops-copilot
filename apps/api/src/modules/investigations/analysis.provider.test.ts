@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { setBudgetStoreForTests } from "../ai/aiBudget.service.js";
+import { inMemoryBudgetStore } from "../../test/budgetTestStore.js";
 import { resetLlmProvider } from "../ai/llm/index.js";
 import {
   RAGProviderConfigError,
@@ -11,6 +13,12 @@ import {
   generateJsonResponse,
   getAnalysisGenerationIdentity,
 } from "./analysis.provider.js";
+
+// `generateJsonResponse` charges the project-wide daily AI budget before calling
+// a provider. These cases test configuration mapping without a database, so the
+// counter is given somewhere to count for this file only. It still counts and
+// can still refuse; nothing here turns it off.
+setBudgetStoreForTests(inMemoryBudgetStore());
 
 /**
  * Configuration failures must reach the client as the endpoint's provider error

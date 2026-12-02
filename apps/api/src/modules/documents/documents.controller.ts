@@ -15,6 +15,7 @@ import {
   EmbeddingModelError,
   EmbeddingValidationError,
 } from "../ai/embedding.service.js";
+import { assertBudgetAvailable } from "../ai/aiBudget.service.js";
 import { VectorValidationError } from "../ai/vector.service.js";
 import { IngestionError } from "../ingestion/errors.js";
 import { hashFileBytes } from "../ingestion/embeddingConfig.js";
@@ -64,6 +65,13 @@ export const createDocumentController = asyncHandler(async (req, res) => {
   if (!file) {
     throw createHttpError(400, "File is required");
   }
+
+  // Refused before the file is hashed or stored: the ingestion job this upload
+  // would queue spends the embedding budget, and a visitor deserves the reason
+  // now rather than a document that fails in the background. A duplicate upload
+  // costs nothing but is refused too -- it is indistinguishable from a new one
+  // until it has been stored.
+  await assertBudgetAvailable("embedding");
 
   // Hash the original bytes before parsing: identical uploads are rejected
   // before any parsing or embedding work is spent on them, and the hash is also

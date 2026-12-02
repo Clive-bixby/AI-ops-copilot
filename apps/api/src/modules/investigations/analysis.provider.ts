@@ -8,6 +8,7 @@ import {
   RAGProviderError,
   RAGProviderTimeoutError,
 } from "../ai/rag.service.js";
+import { chargeBudget } from "../ai/aiBudget.service.js";
 
 /**
  * Investigation analysis and follow-up answers both ask the generation provider
@@ -54,6 +55,10 @@ export async function generateJsonResponse(prompt: string): Promise<{
   model: string;
   generationMs: number;
 }> {
+  // Analysis and follow-ups both end here, so this is the one place the
+  // generation budget is spent for either of them.
+  await chargeBudget("generation");
+
   const maxOutputTokensRaw = Number(
     process.env.ANALYSIS_MAX_OUTPUT_TOKENS ?? DEFAULT_MAX_OUTPUT_TOKENS
   );

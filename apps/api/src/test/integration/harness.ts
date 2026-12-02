@@ -103,7 +103,11 @@ export function hasPool(): boolean {
 
 /** Remove every row. Organizations cascade to the tenant-scoped tables. */
 export async function resetDatabase(): Promise<void> {
-  await getPool().query("TRUNCATE users, organizations RESTART IDENTITY CASCADE");
+  // The daily AI budget is global, so a suite that spends it would leak into the
+  // next one; it is truncated with everything else.
+  await getPool().query(
+    "TRUNCATE users, organizations, ai_budget_daily RESTART IDENTITY CASCADE"
+  );
 }
 
 export async function createOrganization(name: string): Promise<string> {

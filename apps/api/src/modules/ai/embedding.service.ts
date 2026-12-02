@@ -1,4 +1,5 @@
 import { getEmbeddingProvider } from "./embedding/index.js";
+import { chargeBudget } from "./aiBudget.service.js";
 import type { EmbeddingRole } from "./embedding/index.js";
 import {
   EmbeddingConfigError,
@@ -112,6 +113,12 @@ export async function generateEmbeddings(
   role: EmbeddingRole = "document"
 ): Promise<EmbeddingResult[]> {
   const trimmed = normaliseTexts(texts);
+
+  // Every provider request is charged: ingestion batches, query embeddings and
+  // the test routes all pass through here. Charged after validation so a
+  // malformed request never spends budget, and before the call so an exhausted
+  // day costs nothing.
+  await chargeBudget("embedding");
   const provider = getEmbeddingProvider();
   const batch = await provider.embed(trimmed, role);
 

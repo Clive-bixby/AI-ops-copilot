@@ -21,6 +21,7 @@ import {
   EmbeddingModelError,
   EmbeddingValidationError,
 } from "../modules/ai/embedding.service.js";
+import { AIBudgetExceededError } from "../modules/ai/aiBudget.service.js";
 import {
   RAGProviderConfigError,
   RAGProviderError,
@@ -71,6 +72,7 @@ const STATUS_RULES: ReadonlyArray<readonly [ErrorClass, number]> = [
   [VectorValidationError, 400],
   [RetrievalValidationError, 400],
   [RAGValidationError, 400],
+  [AIBudgetExceededError, 429],
   [RAGProviderTimeoutError, 504],
   [RAGProviderError, 502],
   [IdempotencyKeyError, 400],
@@ -145,6 +147,27 @@ export const errorMiddleware: ErrorRequestHandler = (
     organizationId: req.organizationId,
     userId: req.user?.id,
   });
+
+  // A spent budget is not an outage: 429 says "not now", `Retry-After` and the
+  // reset time say when, and the UI can explain the shared demo allowance
+  // instead of showing a provider error. The message names no key and no host.
+  if (error instanceof AIBudgetExceededError) {
+    res
+      .status(429)
+      .set("Retry-After", String(error.retryAfterSeconds))
+      .json({
+        error: error.message,
+        budget: {
+          kind: error.kind,
+          used: error.used,
+          limit: error.limit,
+          resetAt: error.resetAt.toISOString(),
+        },
+        ...(req.id ? { requestId: req.id } : {}),
+      });
+
+    return;
+  }
 
   // The request id lets a user quote a 500 that can actually be found in logs.
   res.status(status).json({
