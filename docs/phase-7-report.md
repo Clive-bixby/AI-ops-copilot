@@ -68,7 +68,7 @@ not performed.** Two disposable organizations were created for it (`Smoke A
 | I4 | Worker heartbeat (`/ingestion/health`) | performed, pass | `worker.status: up`, `queue.available: true` |
 | R1 | Retrieval finds the uploaded document | performed, pass | 5 hits, top `matchType: hybrid`, similarity 0.729 |
 | R2 | Empty result is an honest miss | performed, pass | 200 with 0 results for a nonsense query |
-| Q1 | RAG answer with citations (`/ai/ask`) | performed, pass | 200, 5 sources, confidence `low` |
+| Q1 | RAG answer with citations (`/ai/ask`) | performed, pass | 200, 5 sources, confidence `low` — **superseded** by the 2026-12 recalibration (see below); the same question now reads `high` |
 | Q2 | Ungrounded question is refused | performed, pass | "No reliable operational context found." |
 | V1 | Investigation creation with evidence collection | performed, pass | 201, 3 derived queries, `added 0` (see below) |
 | V2 | Evidence set and manual link | performed, pass | 0 collected, 1 total after linking a ticket |
@@ -92,10 +92,12 @@ not performed.** Two disposable organizations were created for it (`Smoke A
   designed, not a broken pipeline — and it is the same 0.65-floor behaviour the
   handoff measured on paraphrased questions. The manual-link path is what
   guarantees an investigation is never empty by accident.
-- **The canned answer's confidence is `low`** even with five sources, because the
-  confidence band needs both best similarity ≥ 0.78 and average ≥ 0.75. The
-  answer is still grounded and cited; the label is honest about how close the
-  match was.
+- **The canned answer's confidence was `low`** even with five sources, because the
+  band then needed both best similarity ≥ 0.78 and an average ≥ 0.75 — numbers
+  calibrated for nomic-embed-text, which no `gemini-embedding-001` answer could
+  reach. The answer was still grounded and cited. Recalibrated on 2026-12-02 to
+  `0.80` / `0.68` on the best hit alone; on the deployed app the same question now
+  reads `high` with seven cited sources. The Q1 row above is left as performed.
 
 ### Data the matrix leaves behind
 

@@ -133,8 +133,13 @@ M4.6–M4.8 changes the API, the seed script or the compose stack.
 ## The 0.65 similarity floor — measured, decision open
 
 All 42 chunk vectors are `gemini-embedding-001` / 768 (no model mismatch) and
-related chunks score 0.754, so the index is healthy. Every canned question sits
-in the `low` confidence band (medium needs best ≥ 0.78 **and** average ≥ 0.75).
+related chunks score 0.754, so the index is healthy. At the time of this
+measurement every canned question sat in the `low` confidence band, because the
+bands then required best ≥ 0.78 **and** average ≥ 0.75 — numbers tuned for
+nomic-embed-text, which no `gemini-embedding-001` answer could reach. They were
+recalibrated on 2026-12-02 to `0.80` / `0.68` on the best hit alone, and the six
+canned questions now read five `medium` and one `high` on the deployed app (see
+`docs/phase-5.5-ai-provider-evaluation.md` §1.5); the floor below is unchanged.
 The floor is `DEFAULT_MIN_SIMILARITY = 0.65`, clamped in two places —
 `normalizeMinSimilarity()` and `getRAGMinSimilarity()`, both
 `Math.max(configured, 0.65)` — so no environment variable can lower it, for

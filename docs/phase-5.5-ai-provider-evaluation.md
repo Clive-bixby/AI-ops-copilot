@@ -155,11 +155,20 @@ provider change.
 ### 1.5 Retrieval tuning values are model-specific (a hidden migration risk)
 
 `AI_SEARCH_MIN_SIMILARITY=0.65` (clamped in `retrieval.service.ts`), and `estimateConfidence()`'s
-`0.88 / 0.80` and `0.78 / 0.75` thresholds, are calibrated against **nomic-embed-text's** similarity
+`0.88 / 0.80` and `0.78 / 0.75` thresholds, were calibrated against **nomic-embed-text's** similarity
 distribution. Cosine similarity is not comparable across models: cloud embedding models typically produce
 a different spread (often higher baseline similarity for unrelated text). Changing the embedding model
 **without recalibrating these numbers silently degrades recall or inflates confidence**. This is not in the
 brief and should gate the migration (§11).
+
+**Update, 2026-12-02 — recalibrated for `gemini-embedding-001`.** `estimateConfidence()` now uses
+`0.80` / `0.68` on the **best** similarity alone. The average is gone: it made the badge fall as retrieval
+improved, so seven solid citations scored worse than one. The bands were chosen from a measured
+distribution, not a guess — `npm run measure:confidence` (`apps/api/src/scripts/measureConfidence.ts`)
+against the production corpus (42 chunks, top 8, no floor) scored answerable questions 0.672–0.833
+(median 0.733, p90 0.771) and off-topic ones 0.484–0.609. The `0.65` floor still refuses every off-topic question, which is why no band sits
+below a score an unrelated question can reach. `AI_SEARCH_MIN_SIMILARITY` is unchanged at `0.65`, and
+the obligation stands: re-measure before the next embedding-model change.
 
 ---
 
@@ -1066,8 +1075,8 @@ S4  Validate the NEW corpus while production still serves the OLD one:
         (new flag --vectors staging);
       - eval:investigations against a scratch organisation seeded with staging vectors;
       - RECALIBRATE (blocking): measure the similarity p50/p90 of relevant vs irrelevant top hits and
-        set AI_SEARCH_MIN_SIMILARITY from it; re-check estimateConfidence()'s 0.88/0.78 and 0.80/0.75
-        numbers, or the confidence badge becomes fiction.
+        set AI_SEARCH_MIN_SIMILARITY from it; re-measure estimateConfidence()'s bands (0.80/0.68 since
+        the 2026-12 recalibration in §1.5, on the best hit only), or the confidence badge becomes fiction.
       Production is untouched throughout: queries still embed with nomic and read nomic rows.
 S5  Cutover -- one restart, this order, api and worker stopped:
       1. stop api + worker
@@ -1184,7 +1193,7 @@ month, not thousands"** — which is exactly the stated goal, and no more.
 | R1 | Free-tier quotas are unverifiable from public docs (Gemini removed its static table); numbers may differ per project | High — invalidates capacity maths | Read the AI Studio rate-limit page once at implementation and record actuals in this doc; keep the fallback wired |
 | R2 | Free tiers can change or vanish (Cerebras now card-gated; Mistral dropped free API access) | High | Provider config, not code, chooses the backend; no vendor SDK in the app (plain axios) |
 | R3 | Recommending a cloud embedder means free-tier **data use for product improvement** on a *public* demo | High | State it in README/UI; keep `fixture` as the demo default for anything user-supplied; never send real secrets/logs |
-| R4 | Similarity thresholds (`0.65`, `0.88/0.78`) are nomic-calibrated; a naive model swap silently degrades recall or inflates confidence | High | M3 in §11.2 is blocking; the eval harness prints the similarity distribution (`gemini-embedding-001` measured in §5.3: top-hit p10 0.68, i.e. above `0.65` but with less margin) |
+| R4 | Similarity thresholds are model-calibrated; a naive model swap silently degrades recall or inflates confidence | High | The confidence bands were recalibrated and measured for `gemini-embedding-001` on 2026-12-02 (`0.80` / `0.68` on the best hit — §1.5); the `0.65` search floor is unchanged. Re-measure with `npm run measure:confidence` before any further embedding-model change; the eval harness prints the distribution (top-hit p10 0.68 in §5.3) |
 | R5 | The retrieval harness is at ceiling (R@10 0.99) and cannot rank good models | Medium — could pick the wrong model | Add the hard query set + per-source-type recall (§5.2) before comparing |
 | R6 | Gemini free-tier throttling during a live demo | Medium | Fallback provider + pre-demo warm-check via `/ai/health`; cache/limit demo traffic |
 | R7 | `gpt-oss-120b`'s higher summarisation-hallucination rate (14.2 % HHEM) could leak in via fallback | Medium | Log `fallback: true`; show the model that answered; do not fall back for the refusal-required case (L8) |
