@@ -513,7 +513,41 @@ export function buildEvaluationPrompt(input: {
   return buildGroundedPrompt(input);
 }
 
-function estimateConfidence(chunks: ContextChunk[]): ConfidenceLevel {
+/**
+ * Confidence bands, from the **best** retrieved similarity alone.
+ *
+ * Exported so the bands can be tested without a database or a prompt. The only
+ * input that matters is the similarity column; `content` and the rest of a chunk
+ * are irrelevant to the label.
+ *
+ * The numbers are measured, not inherited. The previous bands (`0.88/0.80` for
+ * high, `0.78/0.75` for medium, each requiring both a best **and** an average)
+ * were tuned for nomic-embed-text, and against the shipped `gemini-embedding-001`
+ * corpus they labelled every canned demo answer `low` — including an answer that
+ * cited seven sources. `apps/api/.eval/measure-confidence.ts` measures the real
+ * distribution against the production corpus and model, 42 chunks, top 8, no
+ * floor:
+ *
+ *   answerable    best 0.833 · p90 0.771 · median 0.733 · p10 0.674 · min 0.672
+ *   off-topic     best 0.609 · median 0.499
+ *
+ * The 0.65 floor already refuses everything off-topic, so these bands only have
+ * to separate weak evidence from strong. `medium` at 0.68 sits in the measured
+ * gap — 0.03 above a chunk that already cleared the floor, 0.07 above the highest
+ * off-topic score — and is cleared by 12 of the 14 answerable questions, leaving
+ * the two weakest (single-chunk hits at 0.672 and 0.674) honestly low. `high` at
+ * 0.80 is reached only by a near-verbatim match, and still needs a second scored
+ * chunk so "high" means corroborated rather than lucky.
+ *
+ * The average is deliberately gone. Averaging over the retrieved chunks made the
+ * badge fall as retrieval improved — seven solid citations ranked worse than one —
+ * so adding evidence can now never lower it.
+ */
+export const CONFIDENCE_THRESHOLDS = { high: 0.8, medium: 0.68 } as const;
+
+export function estimateConfidence(
+  chunks: ReadonlyArray<{ similarity: number | null }>
+): ConfidenceLevel {
   const similarities = chunks
     .map((chunk) => chunk.similarity)
     .filter((similarity): similarity is number => similarity !== null);
@@ -525,15 +559,15 @@ function estimateConfidence(chunks: ContextChunk[]): ConfidenceLevel {
   }
 
   const bestSimilarity = Math.max(...similarities);
-  const averageSimilarity =
-    similarities.reduce((sum, similarity) => sum + similarity, 0) /
-    similarities.length;
 
-  if (bestSimilarity >= 0.88 && averageSimilarity >= 0.8 && chunks.length >= 2) {
+  if (
+    bestSimilarity >= CONFIDENCE_THRESHOLDS.high &&
+    similarities.length >= 2
+  ) {
     return "high";
   }
 
-  if (bestSimilarity >= 0.78 && averageSimilarity >= 0.75) {
+  if (bestSimilarity >= CONFIDENCE_THRESHOLDS.medium) {
     return "medium";
   }
 
