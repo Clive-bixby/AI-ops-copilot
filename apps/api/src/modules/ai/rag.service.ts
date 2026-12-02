@@ -524,9 +524,9 @@ export function buildEvaluationPrompt(input: {
  * high, `0.78/0.75` for medium, each requiring both a best **and** an average)
  * were tuned for nomic-embed-text, and against the shipped `gemini-embedding-001`
  * corpus they labelled every canned demo answer `low` — including an answer that
- * cited seven sources. `apps/api/.eval/measure-confidence.ts` measures the real
- * distribution against the production corpus and model, 42 chunks, top 8, no
- * floor:
+ * cited seven sources. `npm run measure:confidence` (src/scripts/measureConfidence.ts)
+ * measures the real distribution against the production corpus and model, 42
+ * chunks, top 8, no floor:
  *
  *   answerable    best 0.833 · p90 0.771 · median 0.733 · p10 0.674 · min 0.672
  *   off-topic     best 0.609 · median 0.499

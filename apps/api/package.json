@@ -18,7 +18,8 @@
     "eval:investigations": "tsx src/scripts/evaluateInvestigations.ts",
     "embed:fixture": "tsx src/scripts/embeddingFixtureServer.ts",
     "embed:demo-fixtures": "tsx src/scripts/recordDemoFixtures.ts",
-    "eval:llm": "tsx src/scripts/evaluateLlm.ts"
+    "eval:llm": "tsx src/scripts/evaluateLlm.ts",
+    "measure:confidence": "tsx src/scripts/measureConfidence.ts"
   },
   "keywords": [],
   "author": "",

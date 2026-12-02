@@ -7,7 +7,8 @@ import { CONFIDENCE_THRESHOLDS, estimateConfidence } from "./rag.service.js";
  * The confidence label, against the similarities production retrieval actually
  * produces.
  *
- * These numbers are the measured ones from `apps/api/.eval/measure-confidence.ts`
+ * These numbers are the measured ones from `npm run measure:confidence`
+ * (src/scripts/measureConfidence.ts)
  * against the production corpus with `gemini-embedding-001`: answerable questions
  * score 0.672–0.833, off-topic questions 0.484–0.609, and the 0.65 floor keeps
  * the second class out of the context entirely. The old bands needed a best of
