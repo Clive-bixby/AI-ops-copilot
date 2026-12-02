@@ -29,7 +29,11 @@ jobs:
   drill:
     name: Restore drill (throwaway database)
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.target == 'drill'
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`: the client tools must be the server's major
+    # (16, as the image and Neon run), and the newer image has no
+    # `postgresql-client-16` package at all. `ubuntu-latest` moving LTS is how a
+    # 17 client got in and produced an artefact a 16 server could not restore.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
@@ -158,7 +162,9 @@ jobs:
     # §7.3 is enabled. Stage 1 stops at the drill: this job has never been run
     # and no schedule exists.
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.target == 'production'
-    runs-on: ubuntu-latest
+    # Same pin as the drill, and for the same reason: a 17 client writes a
+    # setting a 16 server rejects, so the artefact would not restore later.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # The direct, unpooled connection: `pg_dump` cannot run through PgBouncer,
