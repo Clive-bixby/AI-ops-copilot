@@ -80,8 +80,9 @@ jobs:
           INSERT INTO users (email, password_hash) VALUES ('drill@example.test', 'not-a-real-hash');
           INSERT INTO memberships (user_id, organization_id, role)
             SELECT u.id, o.id, 'owner' FROM users u, organizations o;
-          INSERT INTO documents (organization_id, filename, content, processing_status)
-            SELECT id, 'drill-runbook.md', 'The backup drill corpus.', 'processed' FROM organizations;
+          -- `processed` requires `processed_at` (documents_processed_at_check).
+          INSERT INTO documents (organization_id, filename, content, processing_status, processed_at)
+            SELECT id, 'drill-runbook.md', 'The backup drill corpus.', 'processed', NOW() FROM organizations;
           INSERT INTO source_chunks
             (organization_id, source_type, source_id, chunk_index, content,
              embedding, embedding_model, embedding_dimensions, chunk_hash)
