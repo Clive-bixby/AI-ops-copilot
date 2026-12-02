@@ -177,8 +177,10 @@ Two jobs, one input:
 
 `drill` proves the whole pipeline without a secret and without production data:
 
-1. install `postgresql-client` and `age` (the scripts then use the local engine,
-   not Docker),
+1. install `postgresql-client-16` and `age` (the scripts then use the local
+   engine, not Docker). The client major is pinned to the server's: a 17 client
+   writes `SET transaction_timeout = 0`, which a 16 server rejects, and the
+   restore then exits 1 on an artefact that is otherwise fine,
 2. migrate the service container's database (`npm run db:migrate`),
 3. insert one organization, user, document and 768-dimension chunk — a migrated
    but empty schema cannot answer the questions the drill asks,

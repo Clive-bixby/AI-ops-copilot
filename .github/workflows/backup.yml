@@ -61,9 +61,16 @@ jobs:
       - name: Install the Postgres client tools and age
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends postgresql-client age
-          pg_dump --version
-          psql --version
+          sudo apt-get install -y --no-install-recommends postgresql-client-16 age
+          # The client major must match the server (16, pinned by the image and by
+          # Neon). pg_dump 17 writes `SET transaction_timeout = 0`, which a 16
+          # server rejects: pg_restore then exits 1 on a restore that otherwise
+          # worked, so the artefact is unusable exactly where it is needed. The
+          # versioned directory is used because `pg_wrapper` prefers the newest
+          # installed client, which on this image is 17.
+          echo "PATH=/usr/lib/postgresql/16/bin:$PATH" >> "$GITHUB_ENV"
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          /usr/lib/postgresql/16/bin/psql --version
           age --version
       - name: Migrate the throwaway database
         working-directory: apps/api
@@ -177,7 +184,11 @@ jobs:
       - name: Install the Postgres client tools and age
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends postgresql-client age
+          sudo apt-get install -y --no-install-recommends postgresql-client-16 age
+          # Same pin as the drill: a 17 client writes a setting a 16 server
+          # rejects, which makes the artefact un-restorable later.
+          echo "PATH=/usr/lib/postgresql/16/bin:$PATH" >> "$GITHUB_ENV"
+          /usr/lib/postgresql/16/bin/pg_dump --version
       - name: Dump and encrypt
         run: |
           set -euo pipefail
