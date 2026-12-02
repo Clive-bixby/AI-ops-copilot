@@ -103,7 +103,11 @@ jobs:
 
           # A throwaway identity, in RUNNER_TEMP so it can never be uploaded.
           IDENTITY="$RUNNER_TEMP/drill-identity.txt"
-          RECIPIENT=$(age-keygen -o "$IDENTITY" 2>&1 | sed -n 's/^# public key: //p')
+          # The recipient comes from the key file: age-keygen's stderr line is
+          # "Public key: age1...", while the '# public key:' form is a comment
+          # inside the file. Reading the file is the stable one.
+          age-keygen -o "$IDENTITY"
+          RECIPIENT=$(sed -n 's/^# public key: //p' "$IDENTITY")
           test -n "$RECIPIENT"
           age --encrypt --recipient "$RECIPIENT" --output artifacts/drill.dump.age artifacts/drill.dump
 
