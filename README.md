@@ -13,8 +13,23 @@ scoped to one investigation, and action items with an append-only event history.
 
 > **Status: demo deployment, not a production service.** It runs on free tiers
 > for evaluation. There are no customers, no adoption and no traffic to speak of.
-> Numbers below are measured on a synthetic corpus. [§18](#18-what-this-honestly-does-not-do)
+> Numbers below are measured on a synthetic corpus. [§18](#18-limitations)
 > lists what it does not do.
+
+## Contents
+
+| Core | Deep dives |
+|---|---|
+| [Live demo](#1-live-demo) | [Hybrid retrieval and ranking](#9-hybrid-retrieval-and-ranking) |
+| [Screenshots](#screenshots) | [Grounded answers and prompt safety](#10-grounded-answers-and-prompt-safety) |
+| [Architecture](#2-architecture) | [Investigations, evidence and action items](#11-investigations-evidence-and-action-items) |
+| [Tech stack](#3-tech-stack) | [Authentication and multi-tenancy](#12-authentication-and-multi-tenancy) |
+| [Quick start (local)](#4-quick-start-local-no-docker) | [Privacy and data handling](#13-privacy-and-data-handling) |
+| [Docker setup](#5-docker-setup) | [Testing](#14-testing) |
+| [Configuration](#6-configuration) | [Continuous integration](#15-continuous-integration) |
+| [Database and migrations](#7-database-and-migrations) | [Deployment](#16-deployment) |
+| [Ingestion pipeline](#8-ingestion-pipeline) | [Repository structure](#17-repository-structure) |
+| | [Limitations](#18-limitations) |
 
 ## 1. Live demo
 
@@ -41,6 +56,37 @@ the first request after ~15 idle minutes can take up to a minute.
 - [`docs/phase-7-report.md`](docs/phase-7-report.md) — the deployed smoke matrix
   and what was verified versus merely read.
 - [`docs/deployment.md`](docs/deployment.md) — the operator manual.
+
+## Screenshots
+
+Captured from the live demo deployment on 2026-12-03, signed in to the seeded
+`Northwind Ops (Demo)` workspace, at a 1440×900 viewport. This is the real UI over
+the seeded synthetic corpus — no mockups, and no image retouched to look more
+complete than the app is.
+
+**Command Center.** Live, organization-scoped counts over documents, log events and
+tickets, the operational-load row, the active severity-1 incident, and whether the
+embedding and generation models are actually reachable.
+
+![Command Center showing document, log event, ticket and AI engine counts, an operational load row, and the active incident dossier](docs/screenshots/dashboard.png)
+
+**A grounded answer with citations.** The answer is composed only from the chunks
+listed beside it, each with its cosine similarity; retrieval and generation timings
+are reported under the response.
+
+![Copilot workspace showing a high-confidence answer citing sources, beside a retrieved evidence panel with similarity scores](docs/screenshots/copilot-grounded-answer.png)
+
+**Investigation evidence.** Retrieval collects evidence, grades each item `direct`,
+`historical` or `related`, records why it was kept, and withholds weak candidates
+instead of padding the case file.
+
+![Investigation Evidence tab showing four collected items graded direct with hybrid similarity 0.80 and three withheld weak candidates](docs/screenshots/investigation-evidence.png)
+
+**Hybrid retrieval.** One query against the fused index: which arm returned each
+chunk (`hybrid` or `keyword`), its cosine score, and its reciprocal-rank-fusion
+score.
+
+![Semantic search results labelled document, hybrid, keyword and log, with cosine similarity and RRF scores](docs/screenshots/semantic-search.png)
 
 ## 2. Architecture
 
@@ -103,45 +149,161 @@ anything:
 
 ## 4. Quick start (local, no Docker)
 
-Requirements: Node 22+, PostgreSQL 16 with the `vector` extension, and either
-Ollama with `nomic-embed-text` pulled or another embedding provider.
+### Prerequisites
+
+- **Node.js 22+** — check with `node -v`. There is no workspace root install to
+  run: each app installs its own dependencies (the root `package.json` only holds
+  the Neon project helper in `neon.ts`).
+- **PostgreSQL 16 with the `vector` (pgvector) extension**, reachable on
+  `localhost:5432`.
+- **Redis 7** on `localhost:6379` for the ingestion queue. Read paths and the
+  dashboard work without it; uploads then stay `queued`.
+- **An embedding provider** — Ollama with `nomic-embed-text` pulled, or another
+  backend selected with `EMBEDDING_PROVIDER` (§9).
+- **A generation key** for `/ai/ask` — `GEMINI_API_KEY`, or an OpenAI-compatible
+  provider through `LLM_PROVIDER` (§6).
+
+Every step below starts from the repository root and returns to it, because the
+env paths are root-relative. Unix and PowerShell variants are shown wherever they
+differ; `cd` and `npm` commands are identical in both.
+
+### Start PostgreSQL and Redis
+
+Skip this if you already run both locally. The bundled compose file can provide
+just the datastores, without building or starting the API:
 
 ```bash
-# 1. Install — there is no workspace root install; each app installs itself
-cd apps/api && npm install
-cd ../web && npm install
-
-# 2. Configure
-cp apps/api/.env.example apps/api/.env   # DATABASE_URL, JWT_SECRET, GEMINI_API_KEY
-cp apps/web/.env.example apps/web/.env   # VITE_API_URL, e.g. http://localhost:3000
-
-# 3. Create the schema
-cd apps/api && npm run db:migrate
-
-# 4. Run — three terminals
-cd apps/api && npm run dev      # http://localhost:3000
-cd apps/api && npm run worker   # drains queued ingestion jobs
-cd apps/web && npm run dev      # http://localhost:5173
+docker compose up -d db redis
 ```
 
-`JWT_SECRET` is mandatory: the API refuses to mint tokens without it, and refuses
-to start in production unless it is at least 32 characters and not a known
-placeholder. Generate one with `openssl rand -hex 32`.
+That is `pgvector/pgvector:pg16` on the host port in `POSTGRES_PORT` (default
+5432) with user/password/database `aiops`/`aiops`/`aiops`, plus `redis:7` bound to
+loopback — exactly what the default `DATABASE_URL` and `REDIS_URL` in
+`apps/api/.env.example` expect.
+
+### Install dependencies
+
+```bash
+cd apps/api
+npm install
+cd ../web
+npm install
+cd ../..          # back to the repository root
+```
+
+### Create the env files
+
+```bash
+cp apps/api/.env.example apps/api/.env     # DATABASE_URL, JWT_SECRET, providers
+cp apps/web/.env.example apps/web/.env     # VITE_API_URL
+```
+
+PowerShell:
+
+```powershell
+Copy-Item apps/api/.env.example apps/api/.env
+Copy-Item apps/web/.env.example apps/web/.env
+```
+
+Then fill in `apps/api/.env`:
+
+- `JWT_SECRET` — mandatory. The API refuses to mint tokens without it, and
+  refuses to start in production unless it is at least 32 characters and not a
+  known placeholder.
+
+  ```bash
+  openssl rand -hex 32
+  ```
+
+  PowerShell:
+
+  ```powershell
+  -join (1..64 | ForEach-Object { '0123456789abcdef'[(Get-Random -Maximum 16)] })
+  ```
+
+- `DATABASE_URL` / `REDIS_URL` — already point at the local defaults created above.
+- `GEMINI_API_KEY` — required for `/ai/ask` and investigation analyses.
+- `EMBEDDING_PROVIDER` — defaults to `ollama`; set `gemini` to reuse the Gemini
+  key for embeddings, `openai-compatible` for any `/embeddings` API, or `fixture`
+  to replay recorded vectors.
+
+`apps/web/.env` holds `VITE_API_URL` only (`http://localhost:3000`). Vite inlines
+it at build time, so changing it needs a restart of the dev server (or a rebuild).
+
+### Apply the schema
+
+```bash
+cd apps/api
+npm run db:migrate
+cd ..
+```
 
 If the database already has tables from the old manual `schema.sql` import, run
 `npm run db:baseline` once instead of `db:migrate`. It records the existing
 migrations as applied without touching data.
 
+### Run the API, the worker and the web app
+
+Three terminals, each starting from the repository root:
+
+```bash
+# terminal 1 — API on http://localhost:3000
+cd apps/api
+npm run dev
+```
+
+```bash
+# terminal 2 — the BullMQ worker that parses, chunks and embeds uploads
+cd apps/api
+npm run worker
+```
+
+```bash
+# terminal 3 — web app on http://localhost:5173
+cd apps/web
+npm run dev
+```
+
+All three are needed for the full path: the API accepts an upload and enqueues it,
+the worker does the parsing and embedding, and the web app is the UI. Without the
+worker an upload stays `queued`, which `GET /ingestion/health` reports rather than
+hiding.
+
 Without a working embedding provider the API still starts. `/ai/health` reports
 embeddings as unavailable, and document ingestion and search fail with an explicit
 error rather than a fake success.
 
-## 5. Quick start (Docker)
+### Optional: seed the demo workspace
+
+With the API and worker running, from the repository root:
+
+```bash
+node scripts/seed-demo.mjs
+```
+
+It creates the same synthetic tenant the live demo serves and prints the
+credentials it generated. It needs an embedding provider that can embed text it
+has not seen before, so `fixture` mode cannot be used to seed.
+
+## 5. Docker setup
+
+From the repository root (it reads `.env` there):
 
 ```bash
 cp .env.example .env
-# The stack refuses a placeholder signing key. Set JWT_SECRET in .env:
-#   openssl rand -hex 32
+```
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Set `JWT_SECRET` in `.env` before starting — the stack refuses a placeholder
+signing key. Generate one with `openssl rand -hex 32`, or the PowerShell one-liner
+in §4 above. Then, in either shell:
+
+```bash
 docker compose up --build
 ```
 
@@ -364,7 +526,7 @@ follow-up questions.
 cd apps/api && npm run eval:investigations
 ```
 
-## 12. Multi-tenancy, auth and access control
+## 12. Authentication and multi-tenancy
 
 - **Tenant identity comes from verified membership, never from the request body.**
   Every scoped query is filtered by the organization the caller belongs to. A
@@ -374,7 +536,7 @@ cd apps/api && npm run eval:investigations
   operations.
 - **Tokens** are JWTs signed with `JWT_SECRET` and expire after `JWT_EXPIRES_IN`.
   There is no refresh token and no revocation beyond rotating the signing key; this
-  is a deliberate simplification for a demo, and [§18](#18-what-this-honestly-does-not-do)
+  is a deliberate simplification for a demo, and [§18](#18-limitations)
   says what it costs.
 - **Transport and headers** — `helmet` with `x-powered-by` disabled, an exact
   `CORS_ORIGINS` allowlist (production defaults to no cross-origin browser access),
@@ -387,7 +549,7 @@ cd apps/api && npm run eval:investigations
 - **Uploads** are capped at 10 MB and restricted to parseable document types.
   `/ai/test-*` development routes answer `404` unless `ENABLE_DEV_ENDPOINTS=true`.
 
-## 13. Data handling and privacy
+## 13. Privacy and data handling
 
 **This is a demo.** It runs on free tiers for evaluation, not for production work.
 
@@ -405,7 +567,7 @@ cd apps/api && npm run eval:investigations
 - Generation can be redirected with `LLM_PROVIDER` / `LLM_MODEL`; `/ai/health`
   reports which provider will answer.
 
-## 14. Testing and the numbers in this repository
+## 14. Testing
 
 ```bash
 cd apps/api
@@ -414,6 +576,13 @@ npm run typecheck
 
 # integration tests need a disposable Postgres; the suite truncates tables
 TEST_DATABASE_URL=postgres://user:pass@localhost:5432/opspilot_test npm run test:integration
+```
+
+PowerShell, where the inline `VAR=value command` form does not exist:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgres://user:pass@localhost:5432/opspilot_test"
+npm run test:integration
 ```
 
 `test:integration` fails immediately when `TEST_DATABASE_URL` is missing or
@@ -448,13 +617,20 @@ measurements on a synthetic corpus, not production benchmarks.
 | 17 web tests | `cd apps/web && npm test` | yes, re-run 2026-12-03 |
 | 2 browser tests against the deployment | `cd e2e && npx playwright test` | not re-run here |
 | 23/23 performed smoke cases, 3 not performed | `node scripts/smoke-deployed.mjs` | not re-run here |
-| 6 runbooks, 14 tickets, 32 log events, 3 investigations, 42 chunk vectors | `node scripts/seed-demo.mjs` | not re-run here |
+| 6 runbooks, 14 tickets, 32 log events, 3 investigations, 43 chunk vectors | `node scripts/seed-demo.mjs` | yes, measured 2026-12-03 |
 | Hybrid recall@10 0.99 on the labelled set (recorded vectors) | `cd apps/api && npm run eval:retrieval` | not re-run here |
 | Hybrid recall@10 0.9306 on the hard held-out set | `cd apps/api && npm run eval:retrieval -- --queries hard` | not re-run here |
 
 The last pair is the point of having two sets: the standard set is gated in CI at
 0.95, and the held-out set is ungated on purpose, so tuning against the gate cannot
 quietly overfit it.
+
+The 43 chunk vectors are 6 document chunks, 14 ticket chunks and 23 log-group
+chunks, counted per `source_type` in `source_chunks` after seeding a fresh
+temporary tenant. Log lines are grouped into 15-minute windows before they are
+embedded, so that last number follows the seed's timestamps rather than a fixed
+constant; documents and tickets are one chunk each. The Command Center's
+"Indexed chunks" tile counts document chunks only (6), not the whole corpus.
 
 ## 15. Continuous integration
 
@@ -477,7 +653,7 @@ The end-to-end job is the one that would have caught the failures a unit test
 cannot see: a migration that does not apply, a queue that never drains, a worker
 that parses on a path the API did not write.
 
-## 16. Deployment topology
+## 16. Deployment
 
 `docs/deployment.md` covers a **$0** deployment: one Render container running the
 API and the worker together, Neon for Postgres with `pgvector`, Upstash for Redis,
@@ -490,13 +666,23 @@ JWT_SECRET=$(openssl rand -hex 32) APP_PORT=3100 WEB_PORT=4273 \
   docker compose -f docker-compose.single.yml up --build
 ```
 
+PowerShell (the same values, set as environment variables first):
+
+```powershell
+$env:JWT_SECRET = -join (1..64 | ForEach-Object { '0123456789abcdef'[(Get-Random -Maximum 16)] })
+$env:APP_PORT = "3100"
+$env:WEB_PORT = "4273"
+$env:EMBEDDING_PROVIDER = "fixture"
+docker compose -f docker-compose.single.yml up --build
+```
+
 What the free tiers impose, stated here rather than discovered during a demo: the
 container sleeps after ~15 idle minutes and cold-starts in up to a minute; the
 shared Gemini free tier is roughly 500 generation requests per day counted per
 project, while the rate limits in code are per IP, so a burst of visitors can spend
 the day's allowance; Neon gives a 6-hour restore window and nothing older.
 
-## 17. Repository layout
+## 17. Repository structure
 
 ```
 apps/api
@@ -515,9 +701,10 @@ apps/web/src
 e2e/            Playwright suite against the deployed instance
 scripts/        seed-demo.mjs, smoke-deployed.mjs
 docs/           deployment manual, demo guide, phase reports
+  screenshots/  README captures from the live demo deployment
 ```
 
-## 18. What this honestly does not do
+## 18. Limitations
 
 - **It is a demo, not a product.** One operator, one container, no SLA, no
   customers.
